@@ -1433,3 +1433,812 @@ ${kv("词表大小 / 分词方式", "未记录")}
   <li>L. Liu, H. Jiang, P. He, et al. On the variance of the adaptive learning rate and beyond. <em>ICLR</em>, 2020. <a href="https://arxiv.org/abs/1908.03265">arXiv:1908.03265</a></li>
 </ol>
 `;
+
+/* ===================== MAML 小样本图像分类 ===================== */
+var MAML = "optimization/maml-few-shot/";
+window.DL_CONTENT["optimization/maml-few-shot"] = `
+<h1 class="page-h1">MAML 小样本图像分类</h1>
+<p class="dek abstract"><strong>摘要：</strong>本实验在 Mini-ImageNet 上复现与模型无关的元学习算法（MAML），考察它在小样本分类上的快速适应能力，并扫描三个任务超参：类别数 N、每类样本数 K、以及内循环梯度步数。主配置 5-way 5-shot 下 MAML 取得 61.80% ± 0.60% 的测试准确率，与原论文报告的 63.11% 仅差 1.31 个百分点，复现良好。三次扫描的方向也全部符合预期：类别数从 5 增到 10，准确率降到 43.46%；每类样本数从 5 降到 1，降到 43.58%；内循环从 5 步减到 2 步，降到 59.88%。<strong>但本实验的微调基线只有 24.23%，逼近 5 类随机猜测的 20%，说明基线根本没有训起来。</strong>因此报告中「MAML 61.80% vs 基线 24.23%」这一对照夸大了 MAML 的实际增益约一倍——详见第 5.3 节与第 7 节。</p>
+<div class="meta" data-exp-tags></div>
+
+<table>
+  <caption>表 1 · 实验概要</caption>
+  <tbody>
+    <tr><td class="k">状态</td><td>已完成（2025-12-15，未重跑）</td></tr>
+    <tr><td class="k">数据集</td><td>Mini-ImageNet</td></tr>
+    <tr><td class="k">技术路线</td><td>元学习</td></tr>
+    <tr><td class="k">任务类型</td><td>小样本图像分类（N-way K-shot 情景式）</td></tr>
+    <tr><td class="k">数据配置</td><td>官方数据集 + 情景式任务采样（每个任务随机抽 N 类，原始标签重映射为 0…N−1）</td></tr>
+    <tr><td class="k">模型</td><td>未记录（当年报告未描述骨干网络结构）</td></tr>
+    <tr><td class="k">参数量</td><td>未记录</td></tr>
+    <tr><td class="k">训练轮数</td><td>500 轮</td></tr>
+    <tr><td class="k">训练耗时</td><td>未记录</td></tr>
+    <tr><td class="k">优化器</td><td>未记录（MAML 的内外双层循环，内循环步数为受控变量）</td></tr>
+    <tr><td class="k">最终指标</td><td>5-way 5-shot 测试准确率 61.80% ± 0.60%（1000 个测试情景，95% 置信区间）</td></tr>
+  </tbody>
+</table>
+
+<figure>${heroFlowSVG({ data: "Mini-ImageNet 情景任务", model: "MAML 内外双循环", objective: "查询集交叉熵", xDim: "支持集 + 查询集", yDim: "ℝᴺ" })}
+<figcaption>图 1 · 方法总览。与常规监督学习不同，MAML 的一个「样本」是一整个任务：从支持集上做几步梯度下降得到任务专用参数，再在查询集上算损失；这个损失对<em>初始</em>参数的梯度才是外循环真正更新的方向。</figcaption></figure>
+
+<h2 class="section-title"><span class="hnum">1</span> 背景与问题定义</h2>
+
+<p class="lead">给定一个从未见过的五类分类任务，每类只给五张带标签的图，要求模型在几步梯度更新之内学会区分它们。</p>
+
+<figure>${dataShapeSVG({ id: "mini", sample: "Mini-ImageNet 彩色图", tensor: "支持集 N×K 张 + 查询集若干张", tensorDesc: "一个「样本」是一整个任务", label: "y ∈ {0, …, N−1}", labelDesc: "任务内重映射的标签", note: "每个任务随机抽 N 个类别；原始标签互不相交，需重映射到 0…N−1 才能对上固定的分类头输出维度。" })}
+<figcaption>图 2 · 数据形状示意。元学习的基本单位不是单张图片，而是一个由支持集与查询集构成的任务。支持集供内循环适应，查询集供外循环评估适应得好不好。</figcaption></figure>
+
+<p>如图 2 所示，三个要素：</p>
+
+<ul>
+  <li><strong>数据</strong>：Mini-ImageNet 是 ImageNet 的 100 类子集，每类 600 张。训练、验证、测试三个划分使用<strong>互不相交的类别</strong>——这是小样本学习的关键设定：测试时遇到的类别在训练中一次也没出现过。</li>
+  <li><strong>模型</strong>：一个普通的卷积分类网络，加上 MAML 的双层优化。因果直觉链是「外循环调整初始参数 θ → 从 θ 出发在支持集上走几步梯度 → 得到任务专用参数 θ′ → θ′ 在查询集上的表现，反过来告诉外循环 θ 该往哪挪」。学的不是「怎么分类」，而是「一个容易被少量梯度快速掰到位的起点」。</li>
+  <li><strong>目标</strong>：最大化在<em>新任务</em>上适应之后的准确率，而非在训练任务上的准确率。</li>
+</ul>
+
+<table>
+  <caption>表 2 · 问题的形式化定义</caption>
+  <tbody>
+    <tr><td class="k">输入空间 𝒳</td><td>一个任务 𝒯 = (支持集 𝒮, 查询集 𝒬)，𝒮 含 N×K 张带标签图</td></tr>
+    <tr><td class="k">输出空间 𝒴</td><td>{0, 1, …, N−1}，任务内重映射的标签</td></tr>
+    <tr><td class="k">假设空间 ℋ</td><td>骨干网络的参数空间；学习的对象是<strong>初始点</strong> θ 而非某个具体分类器</td></tr>
+    <tr><td class="k">损失 ℒ</td><td>外循环损失 = Σ<sub>𝒯</sub> ℒ<sub>𝒬</sub>(θ′<sub>𝒯</sub>)，其中 θ′<sub>𝒯</sub> = θ − α∇<sub>θ</sub>ℒ<sub>𝒮</sub>(θ) 经若干步得到</td></tr>
+    <tr><td class="k">评价指标</td><td>1000 个测试情景上的平均准确率，附 95% 置信区间</td></tr>
+    <tr><td class="k">泛化目标</td><td>在训练时从未见过的类别构成的新任务上快速适应</td></tr>
+  </tbody>
+</table>
+
+<p>见表 2，外循环的梯度要穿过内循环的梯度步——这是一个二阶导数，也是 MAML 计算代价高昂的原因。</p>
+
+<h2 class="section-title"><span class="hnum">2</span> 理论基础</h2>
+
+<p><strong>接入学习框架。</strong>常规监督学习最小化单个数据分布上的期望风险；元学习最小化<strong>任务分布</strong>上的期望风险，且每个任务的风险是在「用该任务的支持集适应之后」测量的。</p>
+
+<p><strong>方法谱系。</strong>小样本学习大致有三条路线：基于度量的（学一个嵌入空间，用最近邻分类）、基于模型的（用记忆网络或 RNN 生成参数）、以及<strong>基于优化的</strong>。MAML 属于第三条：它不改动网络结构、不引入额外参数，只改动<em>训练目标</em>——因此叫「与模型无关」。</p>
+
+<p><strong>算法机制。</strong>MAML 有内外两层循环。<strong>内循环</strong>：对每个任务 𝒯，从共享初始点 θ 出发，在支持集上做若干步梯度下降，得到任务专用参数 θ′。<strong>外循环</strong>：在查询集上用 θ′ 计算损失，再把这个损失对<em>原始的 θ</em> 求梯度并更新 θ。由于 θ′ 是 θ 的函数，这一步涉及二阶导数。其效果是：θ 被推向一个「离许多任务的最优解都只有几步之遥」的位置。</p>
+
+<p><strong>对照基线的机制。</strong><strong>微调基线</strong>放弃元目标，把所有任务混在一起当作普通的多分类问题训练一个网络，测试时在支持集上微调。它的困难在于：不同任务的标签语义互不相同（同一个索引 0 在这个任务里是狗、在那个任务里是船），把它们混在一起训练一个固定输出头的网络，本质上是在拟合互相矛盾的监督信号。</p>
+
+<p><strong>选型依据。</strong>本实验选 MAML 而非度量学习方法，是因为要考察的正是「内循环步数」这一优化侧的超参——只有基于优化的元学习方法才有这个旋钮。</p>
+
+<h2 class="section-title"><span class="hnum">3</span> 实验框架</h2>
+
+<h3 class="section-sub"><span class="hnum">3.1</span> 网络结构</h3>
+
+<p>当年报告<strong>未描述骨干网络的结构</strong>，也未提交模型代码或检查点。因此本站既无法绘制层序列图，也无法给出实测参数量，表 1 中两行均写「未记录」。MAML 原论文在 Mini-ImageNet 上使用的是四层卷积网络（每层 32 个 3×3 卷积核 + 批归一化 + ReLU + 2×2 最大池化），本实验是否沿用该结构无从查证。</p>
+
+<h3 class="section-sub"><span class="hnum">3.2</span> 数据与预处理</h3>
+
+<p>Mini-ImageNet，训练 / 验证 / 测试三个划分的<strong>类别互不相交</strong>。任务以情景方式采样：每个任务随机抽 N 个类别，每类抽 K 张作支持集、若干张作查询集；由于原始标签的取值范围远大于 N，需把它们重映射到 0…N−1，否则固定输出维度的分类头无法计算损失。当年报告未记录查询集大小、图像分辨率与数据增强方式。</p>
+
+<h3 class="section-sub"><span class="hnum">3.3</span> 目标函数与优化器</h3>
+
+<p>损失为查询集上的交叉熵，定义见第 2 节。当年报告未记录内外循环的学习率与外循环优化器。<strong>被比较的三组唯一变量</strong>如下：</p>
+
+<div class="plist">
+${pr("类别数 N", "5 / 10", "N 直接改变任务难度：随机猜测水平从 20% 降到 10%，且需要在嵌入空间里划出更多的决策边界。")}
+${pr("每类样本数 K", "5 / 1", "K 决定内循环能看到多少监督信号。K = 1 时支持集只有 5 张图。")}
+${pr("内循环步数", "5 / 2", "步数越多，θ′ 离 θ 越远、适应越充分，但外循环的二阶梯度也越难算、越不稳。")}
+${pr("元训练轮数", "500", "MAML 与基线一律训满 500 轮，使二者的比较在同等预算下进行。")}
+${pr("测试情景数", "1000", "以 1000 个随机任务的平均准确率作为报告值，并给出 95% 置信区间——这一点比本站其它几篇实验都更严谨。")}
+</div>
+
+<h3 class="section-sub"><span class="hnum">3.4</span> 训练与验证协议</h3>
+
+<p>元训练 500 轮，不做早停。最终指标在 <strong>1000 个从测试类别中采样的任务</strong>上评估，报告平均准确率与 95% 置信区间。由于每个任务都是随机采样的，置信区间反映的是<strong>任务间</strong>的波动，而非随机种子间的波动——这两者不可混为一谈（见第 7 节）。</p>
+
+<h3 class="section-sub"><span class="hnum">3.5</span> 训练流程</h3>
+
+<p>一次外循环迭代：采样一批任务；对每个任务，从当前 θ 出发在支持集上做 5 步（或 2 步）梯度下降得到 θ′；用 θ′ 在查询集上算损失；把这批任务的查询损失求和，对 θ 求梯度（穿过内循环）；更新 θ。</p>
+
+<h3 class="section-sub"><span class="hnum">3.6</span> 环境与实验设置</h3>
+
+<div class="plist">
+${kv("硬件", "未记录")}
+${kv("框架", "PyTorch（版本未记录）")}
+${kv("骨干网络 / 学习率 / 优化器", "未记录")}
+${kv("源码", "<code>github.com/jeffliulab/few-shot-image-classification</code>（该仓库目前只有 README，代码未提交）")}
+</div>
+
+<h2 class="section-title"><span class="hnum">4</span> 实验结果</h2>
+
+<p>当年未把逐轮数值日志落盘，只保存了渲染好的曲线图，因此本页无法提供可交互曲线；图 3 至图 6 为当年报告中的 4 张原图，一张不少地保留。全部结果汇总于表 3。</p>
+
+<table>
+  <caption>表 3 · 最终测试准确率汇总（1000 个测试情景，95% 置信区间）</caption>
+  <thead><tr><th>实验</th><th>配置</th><th>测试准确率</th></tr></thead>
+  <tbody>
+    <tr><td>MAML（主配置）</td><td>5-way 5-shot，内循环 5 步</td><td><strong>61.80% ± 0.60%</strong></td></tr>
+    <tr><td>N 的影响</td><td>10-way 5-shot</td><td>43.46% ± 0.39%</td></tr>
+    <tr><td>K 的影响</td><td>5-way 1-shot</td><td>43.58% ± 0.69%</td></tr>
+    <tr><td>内循环步数的影响</td><td>5-way 5-shot，内循环 2 步</td><td>59.88% ± 0.58%</td></tr>
+    <tr><td>微调基线</td><td>5-way 5-shot</td><td>24.23% ± 0.39%</td></tr>
+  </tbody>
+</table>
+
+<p>见表 3，三次超参扫描的方向全部符合预期。但最后一行需要特别对待：24.23% 距离 5 类随机猜测的 20% 只有 4.23 个百分点。</p>
+
+<h2 class="section-title"><span class="hnum">5</span> 实验分析</h2>
+
+<h3 class="section-sub"><span class="hnum">5.1</span> 学习过程分阶段</h3>
+
+<figure>${srcImg(MAML + "maml-p01-01.png", 1989, 530, "MAML 与微调基线的训练损失、验证准确率与最终步测试")}
+<figcaption>图 3 · MAML 与微调基线的对比：训练损失、验证准确率、最终步测试准确率。引自当年报告第 1 页（见附录数据来源），未经修改。</figcaption></figure>
+
+<p>如图 3 所示，MAML 的训练损失持续下降、验证准确率稳步爬升；而基线（图中紫色曲线）的训练损失<strong>始终平在约 1.61</strong>、验证准确率在 20%–25% 之间徘徊，500 轮里几乎是一条直线。</p>
+
+<p>1.61 这个数字值得停下来看一眼：五类均匀分布的交叉熵是 ln 5 ≈ 1.609。<strong>基线的训练损失恰好等于「完全不做任何区分、对五个类别各给 20% 概率」时的损失。</strong>这不是「学得慢」或「泛化差」，而是<strong>连训练集都没有拟合</strong>——网络输出的是常数。</p>
+
+<h3 class="section-sub"><span class="hnum">5.2</span> 辅助曲线互证</h3>
+
+<figure>${srcImg(MAML + "maml-p02-02.png", 1989, 530, "5-way 与 10-way 的对比")}
+<figcaption>图 4 · 类别数 N 的影响：5-way 与 10-way 的对比。引自当年报告第 2 页，未经修改。</figcaption></figure>
+
+<figure>${srcImg(MAML + "maml-p02-03.png", 1989, 530, "5-shot 与 1-shot 的对比")}
+<figcaption>图 5 · 每类样本数 K 的影响：5-shot 与 1-shot 的对比。引自当年报告第 2 页，未经修改。</figcaption></figure>
+
+<p>如图 4 所示，10-way 的初始损失明显高于 5-way——这与理论一致：均匀猜测下 10 类的交叉熵是 ln 10 ≈ 2.303，而 5 类是 1.609。<strong>初始损失的比值恰好对得上类别数的对数比，说明网络的初始化与损失实现都是正确的。</strong>如图 5 所示，1-shot 的曲线波动远大于 5-shot，因为内循环只能看到每类一张图，梯度估计的方差极大。</p>
+
+<p>两条曲线互相印证了同一件事：<strong>MAML 的性能瓶颈在内循环能获得多少信息。</strong>N 变大使得要区分的东西变多，K 变小使得可用的信息变少，二者都直接压低内循环能达到的适应质量，且压低的幅度惊人地接近（43.46% 与 43.58%）。</p>
+
+<h3 class="section-sub"><span class="hnum">5.3</span> 定量对照</h3>
+
+<p>本实验的三条基准线依次是：随机猜测、本实验自己的微调基线、以及 MAML 原论文的报告值。</p>
+
+<table>
+  <caption>表 4 · 与 MAML 原论文（Finn 等人，2017）在 Mini-ImageNet 上的对照</caption>
+  <thead><tr><th>方法与配置</th><th>本实验</th><th>原论文</th><th>差值</th></tr></thead>
+  <tbody>
+    <tr><td>随机猜测，5-way</td><td colspan="2">20.00%</td><td>—</td></tr>
+    <tr><td><strong>MAML</strong>，5-way 5-shot</td><td>61.80% ± 0.60%</td><td>63.11% ± 0.92%</td><td>−1.31</td></tr>
+    <tr><td><strong>MAML</strong>，5-way 1-shot</td><td>43.58% ± 0.69%</td><td>48.70% ± 1.84%</td><td>−5.12</td></tr>
+    <tr><td><strong>微调基线</strong>，5-way 5-shot</td><td><strong>24.23% ± 0.39%</strong></td><td><strong>49.79% ± 0.79%</strong></td><td><strong>−25.56</strong></td></tr>
+  </tbody>
+</table>
+
+<p>见表 4，本实验的 MAML 结果是可信的：5-shot 与原论文只差 1.31 个百分点，1-shot 差 5.12 个百分点，都在合理的复现波动之内。</p>
+
+<p><strong>但微调基线低了 25.56 个百分点，且贴着随机猜测水平。</strong>原论文中同名的微调基线能达到 49.79%——它虽然明显弱于 MAML，却确确实实学到了可迁移的特征。因此：</p>
+
+<ul>
+  <li>当年报告中「MAML 61.80% vs 基线 24.23%」这一对照，其差距（37.57 个百分点）<strong>约为真实增益（63.11% − 49.79% = 13.32 个百分点）的三倍</strong>。</li>
+  <li>正确的读法是：<strong>本实验成功复现了 MAML，但没有成功复现基线。</strong>「MAML 远优于微调」这一定性结论仍然成立（有原论文支持），但本实验的数字不能用来<em>量化</em>这一优势。</li>
+  <li>第 5.1 节中「训练损失恒等于 ln 5」的观察，为这一判断提供了直接的技术证据：基线的网络输出是常数，说明它的实现或优化配置存在缺陷，而非「元目标缺失导致学不好」。当年报告把这一现象归因于「没有元目标就找不到通用权重」，但一个没有元目标的网络<em>至少应当能拟合训练任务</em>，不应当连训练损失都降不下去。</li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">6</span> 消融与对比实验</h2>
+
+<p>内循环步数的消融设计见表 5。</p>
+
+<table>
+  <caption>表 5 · 内循环步数消融的实验设计</caption>
+  <thead><tr><th>条件</th><th>内循环步数</th><th>其余变量</th><th>检验目标</th></tr></thead>
+  <tbody>
+    <tr><td>主配置</td><td>5 步</td><td>5-way 5-shot、500 轮、1000 个测试情景全部固定</td><td>参照点</td></tr>
+    <tr><td>消融</td><td>2 步</td><td>同上</td><td>适应步数减少对最终准确率的影响</td></tr>
+  </tbody>
+</table>
+
+<figure>${srcImg(MAML + "maml-p03-04.png", 1989, 530, "内循环 5 步与 2 步的对比")}
+<figcaption>图 6 · 内循环步数的影响：5 步与 2 步的对比。引自当年报告第 3 页，未经修改。</figcaption></figure>
+
+<p>如图 6 所示，两条曲线的形态相似，2 步的那条整体略低。见表 3，5 步的 61.80% 与 2 步的 59.88% 相差 1.92 个百分点。这个差距远小于 N 或 K 带来的差距（18 个百分点上下），说明<strong>在这个任务上，内循环步数的边际收益递减得很快</strong>：从 2 步加到 5 步，只换来不到 2 个百分点。</p>
+
+<p>需要注意，两个配置的置信区间（±0.58% 与 ±0.60%）不重叠，因此这 1.92 个百分点的差距在<em>任务采样</em>的意义上是显著的。但这并不意味着它在<em>随机种子</em>的意义上显著——见第 7 节。</p>
+
+<h2 class="section-title"><span class="hnum">7</span> 局限性</h2>
+
+<ul>
+  <li><strong>微调基线未能训起来。</strong>这是本实验最严重的问题。基线的训练损失恒等于 ln 5 ≈ 1.61，测试准确率 24.23% 贴着随机猜测的 20%；而 MAML 原论文的同名基线可达 49.79%。因此本实验中「MAML 优于基线」的<em>幅度</em>不可信，尽管其<em>方向</em>有文献支持。修复基线应当是这项工作的第一优先级。</li>
+  <li><strong>置信区间衡量的是任务波动，不是种子波动。</strong>报告中的 ±0.60% 来自 1000 个随机采样的测试任务，反映「换一批任务会怎样」。它<strong>不能</strong>回答「换一个随机种子重训一遍会怎样」——后者需要多次独立的元训练。因此第 6 节中 1.92 个百分点的差距，其统计显著性只在任务采样的意义上成立。</li>
+  <li><strong>骨干网络、学习率、优化器均未记录。</strong>当年报告未描述模型结构，源码仓库 <code>few-shot-image-classification</code> 至今只有一份 README。这使得本实验<strong>不具备复现条件</strong>，也无法核实 61.80% 是否是在与原论文相同的四层卷积网络上取得的。已记入 <code>docs/资料缺口.md</code>。</li>
+  <li><strong>只做了一阶还是二阶未记录。</strong>MAML 有完整的二阶版本与省略二阶项的一阶近似（FOMAML），二者性能相近但代价相差数倍。当年报告未说明用的是哪一个。</li>
+  <li><strong>超参扫描各只有一个对照点。</strong>N 只测了 5 与 10，K 只测了 1 与 5，步数只测了 2 与 5。无法看出趋势是线性、饱和还是有拐点。</li>
+  <li><strong>没有定性分析。</strong>当年未保存任何适应前后的预测对比或嵌入空间可视化，故本报告没有「定性分析」一节。</li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">8</span> 结论与未来工作</h2>
+
+<ol>
+  <li><strong>MAML 本身复现成功。</strong>5-way 5-shot 的 61.80% 与原论文的 63.11% 相差 1.31 个百分点，在合理范围内。</li>
+  <li><strong>任务难度的两个旋钮（N 与 K）影响相当且都很大</strong>，各自压低约 18 个百分点；而优化侧的旋钮（内循环步数）边际收益递减很快，2 步到 5 步只换来 1.92 个百分点。这提示 MAML 的瓶颈在<strong>内循环可获得的信息量</strong>，而非适应的充分程度。</li>
+  <li><strong>本实验的微调基线是失效的</strong>，因此报告中最醒目的那个对比（61.80% vs 24.23%）夸大了 MAML 的增益约三倍。这一点在当年的报告里没有被识别出来，本站在此更正。</li>
+</ol>
+
+<p>下一步：修复微调基线（先确认它能拟合训练任务，再谈泛化）；补记骨干网络与超参以恢复可复现性；把 N、K、步数各扫描三个以上的取值以看出趋势。</p>
+
+<h2 class="section-title appendix">附录 · 关于本报告</h2>
+
+<p><strong>理论深度。</strong>第 2 节只给出内外双循环的机制，不推导 MAML 的二阶梯度表达式，也不讨论一阶近似的误差界。</p>
+
+<p><strong>数据来源。</strong>当年的原始报告归档在 <code>sources/maml-few-shot/2025_12_15_Meta_Learning_Experiment.pdf</code>（3 页）。图 3 至图 6 中的 4 张图像由 <code>scripts/extract_figs.py</code> 从该 PDF 原样抽出（317 ppi），文件名 <code>maml-pNN-KK.png</code> 保留来源页码与页内序号。表 3 的数字逐个转写自该 PDF 的 Table 1。</p>
+
+<p><strong>本站所做的补充。</strong>表 4 与原论文的逐条对照、第 5.1 节中「训练损失恒等于 ln 5」的诊断、第 5.3 节关于基线失效的判定，以及第 8 节第 3 条结论，均为本站新增。当年报告注意到了基线「hovered around 20-25%」这一现象，但把它解释为元目标缺失的必然结果，而非实现缺陷。所有原始数字与图像一字未删。完整的复核过程见 <code>docs/科学性复核.md</code>。</p>
+
+<p><strong>参考文献。</strong></p>
+<ol class="refs">
+  <li>C. Finn, P. Abbeel, S. Levine. Model-agnostic meta-learning for fast adaptation of deep networks. <em>ICML</em>, 2017. <a href="https://arxiv.org/abs/1703.03400">arXiv:1703.03400</a></li>
+  <li>O. Vinyals, C. Blundell, T. Lillicrap, K. Kavukcuoglu, D. Wierstra. Matching networks for one shot learning. <em>NeurIPS</em>, 2016. <a href="https://arxiv.org/abs/1606.04080">arXiv:1606.04080</a></li>
+  <li>S. Ravi, H. Larochelle. Optimization as a model for few-shot learning. <em>ICLR</em>, 2017.</li>
+  <li>A. Antoniou, H. Edwards, A. Storkey. How to train your MAML. <em>ICLR</em>, 2019. <a href="https://arxiv.org/abs/1810.09502">arXiv:1810.09502</a></li>
+</ol>
+`;
+
+/* ===================== Tufts 校园 24 小时天气预报 ===================== */
+var WX = "forecasting/weather-tufts-24h/";
+window.DL_CONTENT["forecasting/weather-tufts-24h"] = `
+<h1 class="page-h1">Tufts 校园 24 小时天气预报</h1>
+<p class="dek abstract"><strong>摘要：</strong>本实验用深度网络从一张 42 通道、450×449 的高分辨率气象再分析场，直接预报 24 小时后 Tufts 校园所在坐标的六个气象量与一个降雨二分类标签。训练数据取自 2018–2019 年，验证用 2020 年，测试用 2021 年——按<strong>时间</strong>而非随机划分，以杜绝信息泄漏。六种架构横向对比：Vision Transformer 在降雨识别上取得最高的 AUC 0.776 并且参数量最少（230 万），ResNet-18 在温度（RMSE 3.54 K）与湿度（15.68%）上领先，而两个引入时间维度的模型（多帧堆叠与 3D 卷积）反而全面落后。所有训练模型都显著优于「持续性预报」这一物理基线。显著图分析显示模型确实学到了物理规律：西侧网格的贡献是东侧的 1.35 倍，与该地区盛行西风一致。</p>
+<div class="meta" data-exp-tags></div>
+
+<table>
+  <caption>表 1 · 实验概要</caption>
+  <tbody>
+    <tr><td class="k">状态</td><td>已完成（2026-04-06），线上服务运行中</td></tr>
+    <tr><td class="k">数据集</td><td>NOAA HRRR 高分辨率快速刷新再分析场，3 公里网格，2018-07 至 2021-07 逐小时</td></tr>
+    <tr><td class="k">技术路线</td><td>时序预测（单帧空间快照 → 未来定点标量）</td></tr>
+    <tr><td class="k">任务类型</td><td>六个连续量的多目标回归 + 一个降雨二分类</td></tr>
+    <tr><td class="k">数据配置</td><td>自定义划分：按<strong>年份</strong>切分（训练 2018–2019 约 17,500 条 / 验证 2020 约 8,700 条 / 测试 2021 约 8,700 条）</td></tr>
+    <tr><td class="k">模型</td><td>BaselineCNN（主）· ResNet-18 · ConvNeXt-Tiny · MultiFrameCNN · CNN3D · WeatherViT</td></tr>
+    <tr><td class="k">参数量</td><td>11,325,062（BaselineCNN，实测自模型注册表）</td></tr>
+    <tr><td class="k">训练轮数</td><td>50 轮（主模型）</td></tr>
+    <tr><td class="k">训练耗时</td><td>14.5 小时（每轮 1,045 秒，NVIDIA L40S，SLURM 作业 315256）</td></tr>
+    <tr><td class="k">优化器</td><td>AdamW(lr = 1e-3, 权重衰减 = 1e-4)，余弦退火，MSE 损失，梯度裁剪 1.0，批大小 8</td></tr>
+    <tr><td class="k">最终指标</td><td>测试集（2021）最佳 AUC 0.776（ViT）· 最佳温度 RMSE 3.54 K（ResNet-18）</td></tr>
+  </tbody>
+</table>
+
+<figure>${heroFlowSVG({ data: "HRRR 42 通道气象场", model: "卷积网络 / ViT", objective: "MSE + 二分类", xDim: "ℝ⁴²ˣ⁴⁵⁰ˣ⁴⁴⁹", yDim: "ℝ⁶ ⊕ {0,1}" })}
+<figcaption>图 1 · 方法总览。输入是覆盖新英格兰地区的一整张三维气象场快照，输出是 24 小时后单个地理坐标上的六个气象量与一个降雨标签。模型必须自己学会「哪些区域的哪些变量会在一天之后影响这个点」。</figcaption></figure>
+
+<h2 class="section-title"><span class="hnum">1</span> 背景与问题定义</h2>
+
+<p class="lead">给定此刻整个区域的大气状态，预报一天之后某一个点的天气。</p>
+
+<figure>${dataShapeSVG({ id: "hrrr", sample: "42 通道 450×449 气象场", tensor: "x ∈ ℝ^(B×42×450×449)", tensorDesc: "批 × 大气变量 × 纬向 × 经向", label: "y ∈ ℝ⁶ ⊕ {0,1}", labelDesc: "六个连续量 + 降雨标签", note: "目标点为 Tufts 大学 Jumbo 雕像（42.41°N, 71.12°W），落在网格的第 177 行、第 263 列。预报提前量 24 小时。" })}
+<figcaption>图 2 · 数据形状示意。每个样本是一张覆盖新英格兰的 3 公里网格气象场，含 42 个大气变量；标签是 24 小时后单个网格点上的六个气象量与一个二值降雨标志。</figcaption></figure>
+
+<p>如图 2 所示，三个要素：</p>
+
+<ul>
+  <li><strong>数据</strong>：HRRR 是美国国家海洋和大气管理局的业务化数值天气模式，输出经过再分析（即用后来的观测校正过）。42 个通道涵盖多个气压层上的温度、湿度、风场、位势高度等。三年逐小时数据，样本之间高度自相关。</li>
+  <li><strong>模型</strong>：卷积网络或 Vision Transformer。因果直觉链是「卷积核在气象场上滑动 → 识别锋面、低压中心这类局部结构 → 逐级下采样扩大感受野 → 把上游几百公里外的天气系统与目标点关联起来 → 全连接层输出未来的定点数值」。中间没有任何求解大气方程的物理模块，全部关系由数据学出。</li>
+  <li><strong>目标</strong>：温度、相对湿度、两个风速分量、阵风、降水量六个连续量的均方误差，外加「一小时累积降水是否超过 2 毫米」这一二分类的判别能力（用 AUC 衡量）。</li>
+</ul>
+
+<table>
+  <caption>表 2 · 问题的形式化定义</caption>
+  <tbody>
+    <tr><td class="k">输入空间 𝒳</td><td>ℝ<sup>42×450×449</sup>，逐通道 z-score 标准化后的气象场</td></tr>
+    <tr><td class="k">输出空间 𝒴</td><td>ℝ<sup>6</sup>（温度 K、湿度 %、u 风 m/s、v 风 m/s、阵风 m/s、降水 mm）⊕ {0, 1}（降水 &gt; 2 mm）</td></tr>
+    <tr><td class="k">假设空间 ℋ</td><td>六种卷积 / 注意力架构各自的参数空间</td></tr>
+    <tr><td class="k">损失 ℒ</td><td>六个目标的均方误差之和（在标准化空间内计算）</td></tr>
+    <tr><td class="k">评价指标</td><td>各目标在物理单位下的 RMSE；降雨标签的 AUC</td></tr>
+    <tr><td class="k">泛化目标</td><td>在训练中<strong>从未出现过的年份</strong>（2021）上保持精度</td></tr>
+  </tbody>
+</table>
+
+<p>见表 2，划分按年份而非随机进行。这一点至关重要：逐小时的气象数据自相关极强，随机划分会让相邻小时的样本同时落进训练集与测试集，造出虚高的指标。</p>
+
+<h2 class="section-title"><span class="hnum">2</span> 理论基础</h2>
+
+<p><strong>接入学习框架。</strong>本任务是一个从高维结构化输入到低维标量输出的<strong>监督回归</strong>问题，附带一个二分类头。它不是自回归的时间序列预测——模型看到的是单个时刻的空间快照，而非历史序列。</p>
+
+<p><strong>方法谱系。</strong>对空间结构化输入的建模有两条主流路线。<strong>卷积网络</strong>假定平移等变性与局部性：同一个滤波器在整张图上共享，感受野随深度线性增长。<strong>Vision Transformer</strong> 把图切成若干块（patch）当作 token，用自注意力让任意两块直接交互——感受野在第一层就是全局的。对于天气，上游几百公里外的天气系统会在一天后抵达目标点，<strong>长程依赖是任务的本质</strong>，这使 ViT 的全局注意力在原理上占优。</p>
+
+<p><strong>时间维度的两种引入方式。</strong><strong>多帧堆叠</strong>把连续 4 个时刻的 42 通道拼成 168 通道，让第一层卷积去混合时间信息；<strong>3D 卷积</strong>用带时间轴的卷积核显式建模时空。两者都增加了参数与计算量。</p>
+
+<p><strong>物理基线：持续性预报。</strong>「明天的天气和今天一样」是气象学中的标准朴素基线。任何学习模型必须显著优于它，否则说明它什么也没学到。</p>
+
+<p><strong>选型依据。</strong>本实验并未预设哪条路线更优，而是把六种架构在完全相同的数据、划分、损失与训练预算下横向对比，让数据说话。</p>
+
+<h2 class="section-title"><span class="hnum">3</span> 实验框架</h2>
+
+<h3 class="section-sub"><span class="hnum">3.1</span> 网络结构</h3>
+
+<p>主模型 <strong>BaselineCNN</strong> 由一个卷积主干（Conv 7×7 + BatchNorm + ReLU）接六个残差块构成，通道数逐级翻倍、空间尺寸逐级减半，最后经全局池化与全连接头输出 7 个值。所有卷积的 <code>bias=False</code>（因为紧随其后的批归一化已含偏置项，再加偏置是冗余的）。实测参数量 <strong>11,325,062</strong>，读自模型注册表。</p>
+
+<p>其余五个模型的参数量（引自当年 README，本站未逐一实测）：ResNet-18 约 11.2M、ConvNeXt-Tiny 约 7.7M、MultiFrameCNN 约 11.4M、WeatherViT 约 2.3M（15×15 的图块切成 900 个 token，接 6 层 Transformer）、CNN3D 未记录。由于六个模型的层序列差异很大且部分改自 torchvision，本页不逐一绘制架构图。</p>
+
+<h3 class="section-sub"><span class="hnum">3.2</span> 数据与预处理</h3>
+
+<table>
+  <caption>表 3 · 数据划分（按年份）</caption>
+  <thead><tr><th>划分</th><th>年份</th><th>样本数</th><th>用途</th></tr></thead>
+  <tbody>
+    <tr><td>训练集</td><td>2018–2019</td><td>约 17,500</td><td>计算梯度</td></tr>
+    <tr><td>验证集</td><td>2020</td><td>约 8,700</td><td>逐轮监控、选检查点</td></tr>
+    <tr><td>测试集</td><td>2021</td><td>约 8,700</td><td>最终评估一次</td></tr>
+  </tbody>
+</table>
+
+<p>见表 3，划分完全按时间先后，训练集里没有任何一个 2021 年的小时。预处理为<strong>逐通道 z-score 标准化</strong>（统计量只用训练集计算），并做四级 NaN 过滤——HRRR 的部分通道在边界或特定气压层上存在缺测。</p>
+
+<h3 class="section-sub"><span class="hnum">3.3</span> 目标函数与优化器</h3>
+
+<p>损失为六个连续目标在标准化空间内的均方误差之和。降雨标签由降水量阈值化得到，其 AUC 只在评估时计算、不进入训练损失。</p>
+
+<div class="plist">
+${pr("优化器", "AdamW(lr = 1e-3, 权重衰减 = 1e-4)", "解耦权重衰减在自适应优化器下优于 L2（见《归一化与正则》第 6 节的实测）。")}
+${pr("学习率调度", "余弦退火，T_max = 50", "让学习率在 50 轮内平滑降到接近零，末期精细收敛。")}
+${pr("批大小", "8", "单个样本是 42×450×449 的浮点张量（约 32 MB），批大小受显存严格限制。")}
+${pr("梯度裁剪", "范数 1.0", "气象场中的极端天气样本会产生极大梯度，不裁剪会导致训练发散。")}
+${pr("训练轮数", "50", "验证损失在第 11 轮见底，其后过拟合；训满 50 轮是为了完整观察过拟合过程。")}
+</div>
+
+<h3 class="section-sub"><span class="hnum">3.4</span> 训练与验证协议</h3>
+
+<p><strong>检查点取验证损失最优的那一轮</strong>（第 11 轮），而非最后一轮——这是本站几篇实验中唯一采用「验证集选点」口径的一篇，因为过拟合在此非常严重（见第 5.1 节）。测试集只在全部训练与选点完成之后评估一次。</p>
+
+<h3 class="section-sub"><span class="hnum">3.5</span> 训练流程</h3>
+
+<p>一次迭代：取 8 张 42 通道的气象场，前向得到 7 个输出，与 24 小时后的真值算 MSE，反向，裁剪梯度，AdamW 更新。一轮遍历约 17,500 个样本，耗时约 1,045 秒。</p>
+
+<h3 class="section-sub"><span class="hnum">3.6</span> 环境与实验设置</h3>
+
+<div class="plist">
+${kv("硬件", "NVIDIA L40S（Tufts HPC，SLURM 作业 315256）")}
+${kv("框架", "PyTorch")}
+${kv("数据源", "NOAA HRRR，经 Herbie 从 AWS S3 拉取")}
+${kv("训练耗时", "14.5 小时 / 50 轮（实测自逐轮日志）")}
+${kv("线上服务", "HuggingFace Space <code>jeffliulab/weather_predict</code>，实时拉取 HRRR 做推理")}
+${kv("复现命令", "<code>sbatch scripts/train.slurm</code>")}
+</div>
+
+<h2 class="section-title"><span class="hnum">4</span> 实验结果</h2>
+
+<p>主模型（BaselineCNN）在 50 轮内的完整训练曲线见图 3。这是本站少数几篇留有<strong>逐轮数值日志</strong>的实验之一，因此曲线是可交互的。</p>
+
+<figure><div data-dl-chart="forecasting/weather-tufts-24h"></div>
+<figcaption>图 3 · BaselineCNN 的完整训练曲线（50 轮），含训练损失、验证损失、六个目标各自的验证 RMSE、降雨 AUC、学习率与每轮耗时。数据来自当年的 <code>runs/cnn_baseline_1/logs/training_log.csv</code>，未经平滑或降采样。</figcaption></figure>
+
+<p>如图 3 所示，训练损失从 0.894 一路降到 0.378，而验证损失在<strong>第 11 轮触底 0.6177</strong> 之后掉头向上，末轮回到 0.6249。降雨 AUC 更早见顶——第 7 轮达到 0.7446。这是一个教科书式的过拟合曲线。</p>
+
+<h2 class="section-title"><span class="hnum">5</span> 实验分析</h2>
+
+<h3 class="section-sub"><span class="hnum">5.1</span> 学习过程分阶段</h3>
+
+<p><strong>第一阶段（第 0–3 轮）</strong>：验证损失从 0.956 陡降到 0.70，模型迅速学会了最基本的规律——目标点的天气与它<em>当前</em>的天气高度相关（即隐式地学会了持续性预报）。<strong>第二阶段（第 4–11 轮）</strong>：验证损失缓慢降到 0.6177，模型开始利用周边网格的信息做出超越持续性的预报。<strong>第三阶段（第 12 轮之后）</strong>：训练损失继续下降近 40%，而验证损失单调抬升——模型转而记忆 2018–2019 这两年的具体天气事件。</p>
+
+<p>过拟合来得如此之早（仅 11 轮），根源是<strong>有效样本量远小于名义样本量</strong>：17,500 个训练样本是逐小时采的，相邻样本的气象场几乎相同，独立样本数可能只有几百个「天气过程」。</p>
+
+<h3 class="section-sub"><span class="hnum">5.2</span> 辅助曲线互证</h3>
+
+<p>如图 3 所示，六条 RMSE 曲线的行为并不一致：温度与湿度的 RMSE 与验证损失同步在第 11 轮附近见底；而降水相关的两条（APCP 与 apcp_rain）几乎是平的，从第一轮起就停在 4.0 附近，几乎不随训练改善。降雨 AUC 则在第 7 轮见顶后震荡下滑。</p>
+
+<p>这三条曲线合起来给出一个明确的判断：<strong>模型学到的主要是温度与湿度的空间外推，而降水几乎没学会。</strong>这符合物理直觉——降水是强非线性、局地性、间歇性的过程，从一张单时刻的快照预报 24 小时后某一个点是否下雨，本身就接近不可能。降水 RMSE 之所以看起来「不高」，只是因为大多数小时根本不下雨，模型输出接近零即可获得低 MSE。这正是必须同时看 AUC 的原因。</p>
+
+<h3 class="section-sub"><span class="hnum">5.3</span> 定量对照</h3>
+
+<table>
+  <caption>表 4 · 测试集（2021 年）六种架构与物理基线的对比</caption>
+  <thead><tr><th>模型</th><th>温度 (K)</th><th>湿度 (%)</th><th>u 风 (m/s)</th><th>v 风 (m/s)</th><th>阵风 (m/s)</th><th>降水 (mm)</th><th>降雨 AUC</th></tr></thead>
+  <tbody>
+    <tr><td>WeatherViT</td><td>4.06</td><td>16.45</td><td>2.59</td><td><strong>2.21</strong></td><td><strong>3.57</strong></td><td><strong>4.50</strong></td><td><strong>0.776</strong></td></tr>
+    <tr><td>ResNet-18</td><td><strong>3.54</strong></td><td><strong>15.68</strong></td><td>2.70</td><td>2.34</td><td>3.60</td><td>4.53</td><td>0.768</td></tr>
+    <tr><td>BaselineCNN</td><td>4.00</td><td>15.89</td><td><strong>2.56</strong></td><td>2.23</td><td>3.58</td><td>4.56</td><td>0.738</td></tr>
+    <tr><td>ConvNeXt-Tiny</td><td>3.66</td><td>15.85</td><td>2.54</td><td>2.17</td><td>3.65</td><td>4.55</td><td>0.692</td></tr>
+    <tr><td>MultiFrameCNN（4 帧）</td><td>4.55</td><td>18.41</td><td>2.62</td><td>2.45</td><td>3.62</td><td>4.76</td><td>0.652</td></tr>
+    <tr><td>CNN3D（4 帧）</td><td>4.76</td><td>17.44</td><td>2.61</td><td>2.32</td><td>3.58</td><td>4.75</td><td>0.668</td></tr>
+    <tr><td><em>持续性预报（物理基线）</em></td><td><em>4.86</em></td><td><em>23.01</em></td><td><em>3.73</em></td><td><em>2.89</em></td><td><em>4.87</em></td><td><em>4.62</em></td><td><em>0.506</em></td></tr>
+  </tbody>
+</table>
+
+<p>见表 4，三条结论：</p>
+
+<ol>
+  <li><strong>所有训练模型都显著优于持续性基线</strong>，尤其在湿度（15.68% vs 23.01%）与风速上。持续性基线的降雨 AUC 是 0.506——即与抛硬币无异，而 ViT 达到 0.776。</li>
+  <li><strong>WeatherViT 用 230 万参数取得了最好的降雨识别能力</strong>（AUC 0.776），参数量不到 ResNet-18 的四分之一。这支持第 2 节的推断：降雨依赖上游远处的天气系统，而自注意力在第一层就有全局感受野。</li>
+  <li><strong>引入时间维度反而有害。</strong>MultiFrameCNN 与 CNN3D 在几乎所有指标上垫底（降雨 AUC 分别为 0.652 与 0.668，低于任何单帧模型）。可能的原因是：4 个相邻小时的气象场几乎冗余，多出来的通道稀释了模型容量，却没带来新信息；同时它们把训练样本数减少了（需要连续 4 帧才能构成一个样本）。</li>
+</ol>
+
+<p>需要注意，表 4 中除持续性基线外，各行只对应<strong>一次训练</strong>。ViT 与 ResNet-18 之间在温度上 0.52 K 的差距是可信的，但 BaselineCNN 与 ConvNeXt-Tiny 之间 0.04% 的湿度差距不足以排序。</p>
+
+<h3 class="section-sub"><span class="hnum">5.4</span> 定性分析</h3>
+
+<p>模型是真的学到了大气动力学，还是只是记住了统计规律？显著图给出了直接的答案。下面是用梯度对输入求偏导得到的空间显著度，越亮表示该网格点对目标预报的影响越大。</p>
+
+<figure>${srcImg(WX + "saliency_overall.png", 1546, 1580, "整体空间显著图，叠加目标点位置")}
+<figcaption>图 4 · BaselineCNN 的整体空间显著图。目标点（Tufts Jumbo 雕像）位于网格第 177 行、第 263 列。引自当年 <code>runs/cnn_baseline/saliency/</code>，未经修改。</figcaption></figure>
+
+<p>如图 4 所示，显著度并非均匀分布，也并非只集中在目标点周围。把它按方位统计（数值引自当年的 <code>saliency_analysis.txt</code>）：</p>
+
+<table>
+  <caption>表 5 · 显著度的方位分布（相对于全场均值）</caption>
+  <thead><tr><th>方位</th><th>平均显著度</th><th>相对全场均值</th></tr></thead>
+  <tbody>
+    <tr><td>西</td><td>0.000015</td><td><strong>1.12×</strong></td></tr>
+    <tr><td>南</td><td>0.000016</td><td><strong>1.18×</strong></td></tr>
+    <tr><td>北</td><td>0.000012</td><td>0.88×</td></tr>
+    <tr><td>东</td><td>0.000011</td><td>0.83×</td></tr>
+  </tbody>
+</table>
+
+<p>见表 5，<strong>西侧网格的贡献是东侧的 1.35 倍</strong>。新英格兰位于中纬度西风带，天气系统自西向东移动——模型完全从数据中自行发现了这一点。南侧偏高（1.18×）则与来自大西洋的副热带水汽输送一致。</p>
+
+<figure>${srcImg(WX + "saliency_distance_decay.png", 1200, 750, "显著度随距目标点距离的衰减")}
+<figcaption>图 5 · 显著度随距离的衰减。引自当年 <code>runs/cnn_baseline/saliency/</code>，未经修改。</figcaption></figure>
+
+<table>
+  <caption>表 6 · 显著度随距离的衰减</caption>
+  <thead><tr><th>距目标点</th><th>平均显著度</th><th>相对 300–450 km 处</th></tr></thead>
+  <tbody>
+    <tr><td>0–75 km</td><td>0.000019</td><td><strong>1.41×</strong></td></tr>
+    <tr><td>75–150 km</td><td>0.000016</td><td>1.17×</td></tr>
+    <tr><td>150–300 km</td><td>0.000015</td><td>1.08×</td></tr>
+    <tr><td>300–450 km</td><td>0.000014</td><td>1.00×</td></tr>
+    <tr><td>450–600 km</td><td>0.000014</td><td>0.99×</td></tr>
+    <tr><td>600–900 km</td><td>0.000013</td><td>0.95×</td></tr>
+  </tbody>
+</table>
+
+<p>如图 5 与表 6 所示，显著度随距离单调衰减，但衰减得很慢——900 公里外的网格仍有近邻网格 67% 的影响力。<strong>这说明模型确实在利用远场信息，而非退化成一个只看本地当前状态的持续性预报器。</strong>考虑到中纬度天气系统的移速约为每天 800–1000 公里，一天前 900 公里之外的天气恰好在预报时刻抵达目标点——衰减曲线的平缓正是这个物理事实的体现。</p>
+
+<figure>${srcImg(WX + "saliency_maps.png", 3585, 1769, "六个目标各自的显著图")}
+<figcaption>图 6 · 六个预报目标各自的空间显著图。引自当年 <code>runs/cnn_baseline/saliency/</code>，未经修改。</figcaption></figure>
+
+<p>如图 6 所示，六个目标的显著图形态不同：温度的显著度最集中在本地，湿度与风速的显著度向西侧延伸得最远。这与各变量的物理输运尺度一致。</p>
+
+<h2 class="section-title"><span class="hnum">6</span> 消融与对比实验</h2>
+
+<p>六种架构的横向对比本身即一次架构消融，设计见表 7。</p>
+
+<table>
+  <caption>表 7 · 架构对比的实验设计</caption>
+  <thead><tr><th>组</th><th>模型</th><th>变动</th><th>检验目标</th></tr></thead>
+  <tbody>
+    <tr><td>单帧卷积</td><td>BaselineCNN / ResNet-18 / ConvNeXt-Tiny</td><td>卷积主干的设计</td><td>不同卷积架构的差异</td></tr>
+    <tr><td>单帧注意力</td><td>WeatherViT</td><td>换成全局自注意力</td><td>长程依赖是否重要</td></tr>
+    <tr><td>多帧</td><td>MultiFrameCNN / CNN3D</td><td>引入时间维度</td><td>历史帧是否带来新信息</td></tr>
+  </tbody>
+</table>
+
+<figure><div data-dl-compare="forecasting/weather-arch-compare"></div>
+<figcaption>图 7 · 六种架构的验证损失曲线对比。同一架构一色。注意各架构的训练轮数不同（BaselineCNN 训了 50 轮，ViT 只训了 12 轮），曲线长度因此不等——这是当年的真实情况，未作补齐。数据由 <code>scripts/export_compare.py</code> 从各 run 的逐轮日志导出。</figcaption></figure>
+
+<p>如图 7 所示，BaselineCNN 的验证损失最低（末段均值 0.6253），但它也是唯一训满 50 轮的模型。<strong>这张图不能用来给架构排序</strong>：训练预算不同（12 至 50 轮不等），且验证损失只覆盖六个回归目标、不含降雨 AUC。架构的排序必须以表 4 的测试集指标为准。此处放出这张图，是为了展示各架构收敛速度的差异——ViT 在头几轮下降最快。</p>
+
+<p>末段（最后 3 轮）验证损失的统计见表 8。</p>
+
+<table>
+  <caption>表 8 · 各架构末 3 轮验证损失（均值 ± 标准差）</caption>
+  <thead><tr><th>架构</th><th>训练轮数</th><th>末段均值</th><th>末段标准差</th></tr></thead>
+  <tbody>
+    <tr><td>BaselineCNN</td><td>50</td><td>0.6253</td><td>0.0009</td></tr>
+    <tr><td>ResNet-18</td><td>16</td><td>0.6768</td><td>0.0216</td></tr>
+    <tr><td>WeatherViT</td><td>12</td><td>0.6812</td><td>0.0133</td></tr>
+    <tr><td>ConvNeXt-Tiny</td><td>17</td><td>0.6922</td><td>0.0066</td></tr>
+    <tr><td>CNN3D</td><td>24</td><td>0.7039</td><td>0.0057</td></tr>
+    <tr><td>MultiFrameCNN</td><td>24</td><td>0.7211</td><td>0.0041</td></tr>
+  </tbody>
+</table>
+
+<p>见表 8，此处的标准差是<strong>同一次训练末 3 轮之间</strong>的波动，衡量训练末期的稳定性，不是种子间的波动，因此不能用作架构差异的显著性检验。BaselineCNN 的 0.0009 说明它已充分收敛；ResNet-18 的 0.0216 说明它在第 16 轮时还在剧烈变化。</p>
+
+<h2 class="section-title"><span class="hnum">7</span> 局限性</h2>
+
+<ul>
+  <li><strong>各架构的训练预算不同。</strong>BaselineCNN 训了 50 轮，其余五个只训了 12 至 24 轮（见表 8）。表 4 的测试集排序因此掺杂了「训练是否充分」这一混杂因素。ViT 只训了 12 轮就取得最佳 AUC，这一事实使它更值得注意，但也意味着它的潜力尚未被充分挖掘。</li>
+  <li><strong>单次训练，无种子重复。</strong>表 4 中小于 0.1 个单位的差距不具备统计意义。</li>
+  <li><strong>降水几乎没学会。</strong>降水 RMSE 在所有模型上都停在 4.5 mm 附近，与持续性基线的 4.62 mm 相差无几。真正有意义的进步只发生在降雨的<em>二分类</em>上（AUC 0.506 → 0.776）。若某个应用需要定量降水预报，本模型不可用。</li>
+  <li><strong>有效样本量远小于名义样本量。</strong>逐小时采样导致相邻样本高度冗余，这既是过拟合在第 11 轮就出现的原因，也意味着 17,500 这个数字具有误导性。合理的做法是按「天气过程」而非「小时」计数。</li>
+  <li><strong>只预报一个点。</strong>模型的输出是单个坐标上的标量，因此它的空间泛化能力未经检验——换一个目标点必须重训。</li>
+  <li><strong>CNN3D 的参数量未记录。</strong>当年 README 的架构表中该行为空。</li>
+  <li><strong>持续性基线的定义未在报告中写明</strong>（是取 t 时刻的值，还是 t−24h 的值）。本站不予推测。</li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">8</span> 结论与未来工作</h2>
+
+<ol>
+  <li><strong>从单张气象场快照做 24 小时定点预报是可行的</strong>，六种架构全部显著超越持续性物理基线，尤其在湿度与风速上。</li>
+  <li><strong>全局感受野是有价值的。</strong>WeatherViT 以最少的参数（230 万）与最少的训练轮数（12 轮）取得最高的降雨识别 AUC（0.776）。</li>
+  <li><strong>时间维度的引入弄巧成拙。</strong>4 帧堆叠与 3D 卷积在几乎所有指标上落后于单帧模型——相邻小时的气象场信息高度冗余。</li>
+  <li><strong>显著图证明模型学到了物理。</strong>西侧贡献是东侧的 1.35 倍（盛行西风），且显著度随距离衰减得很慢（900 km 外仍有 67% 的影响力，与天气系统的日移速一致）。这是本实验最有说服力的证据：模型不是在做伪装成预报的持续性外推。</li>
+</ol>
+
+<p>下一步：给所有架构统一训练预算（至少 50 轮）后重排；针对降水单独设计损失（如加权交叉熵或分位数损失）；把输出从单点扩展为整个区域的场，以检验空间泛化。</p>
+
+<h2 class="section-title appendix">附录 · 关于本报告</h2>
+
+<p><strong>理论深度。</strong>第 2 节不推导卷积的平移等变性，也不复述自注意力的计算式。</p>
+
+<p><strong>数据来源。</strong>本页的曲线（图 3、图 7）来自当年真实的逐轮日志，由 <code>scripts/export_run.py</code> 与 <code>scripts/export_compare.py</code> 从备份仓库 <code>real_time_weather_forecasting</code> 的 <code>runs/*/logs/training_log.csv</code> 导出，未经平滑或降采样。表 4 的测试集数字引自该仓库 README；表 1 中的参数量、最优轮次、训练耗时读自 <code>runs/model_registry.json</code> 与 <code>runs/cnn_baseline_1/train_1_report.md</code>。图 4 至图 6 与表 5、表 6 的显著图与数字引自 <code>runs/cnn_baseline/saliency/</code>，未经修改。</p>
+
+<p><strong>关于「6 种架构」的一处澄清。</strong>该仓库的 <code>runs/</code> 下有 7 个目录，其中 <code>cnn_baseline</code> 与 <code>cnn_baseline_1</code> 的逐轮日志内容<strong>完全相同</strong>（仅行尾符不同），是同一次训练的两份拷贝。本站的架构对比图（图 7）因此只画 6 条曲线，与 README 所述的「6 种架构」一致。</p>
+
+<p><strong>本站所做的补充。</strong>可交互的训练曲线（当年只有静态 PNG）、第 5.1 节关于「有效样本量」的诊断、第 5.2 节关于「降水 RMSE 低是因为大多数小时不下雨」的分析、第 5.4 节把显著图的方位与距离统计对接到盛行西风与天气系统移速，以及第 6 节关于「图 7 不能用来排序架构」的警示，均为本站新增。所有原始数字与图像一字未删。</p>
+
+<p><strong>参考文献。</strong></p>
+<ol class="refs">
+  <li>K. He, X. Zhang, S. Ren, J. Sun. Deep residual learning for image recognition. <em>CVPR</em>, 2016. <a href="https://arxiv.org/abs/1512.03385">arXiv:1512.03385</a></li>
+  <li>A. Dosovitskiy, L. Beyer, A. Kolesnikov, et al. An image is worth 16×16 words: Transformers for image recognition at scale. <em>ICLR</em>, 2021. <a href="https://arxiv.org/abs/2010.11929">arXiv:2010.11929</a></li>
+  <li>Z. Liu, H. Mao, C.-Y. Wu, et al. A ConvNet for the 2020s. <em>CVPR</em>, 2022. <a href="https://arxiv.org/abs/2201.03545">arXiv:2201.03545</a></li>
+  <li>K. Simonyan, A. Vedaldi, A. Zisserman. Deep inside convolutional networks: Visualising image classification models and saliency maps. <em>ICLR Workshop</em>, 2014. <a href="https://arxiv.org/abs/1312.6034">arXiv:1312.6034</a></li>
+  <li>R. Lam, A. Sanchez-Gonzalez, M. Willson, et al. Learning skillful medium-range global weather forecasting. <em>Science</em>, 382(6677):1416–1421, 2023.</li>
+  <li>NOAA. High-Resolution Rapid Refresh (HRRR) model documentation.</li>
+</ol>
+`;
+
+/* ===================== ISO-NE 日前电力需求预测 ===================== */
+var PW = "forecasting/iso-ne-day-ahead/";
+window.DL_CONTENT["forecasting/iso-ne-day-ahead"] = `
+<h1 class="page-h1">ISO-NE 日前电力需求预测</h1>
+<p class="dek abstract"><strong>摘要：</strong>本实验预测新英格兰电网八个负荷分区未来 24 小时的逐小时用电需求。输入是三路异构信号：7 通道 HRRR 气象栅格、8 个分区的历史负荷、以及 44 维日历特征。自训练的 CNN-Transformer 基线（175 万参数）在 2022 年自评切片上取得 5.24% 的平均绝对百分比误差。<strong>一个出人意料的结果是：完全零样本、从未见过电力数据的时序基础模型 Chronos-Bolt，单独使用即达到 4.65%，反超了训练好的基线。</strong>把二者按分区做凸组合后降至 4.21%。部署漂移研究进一步显示，依赖气象的基线在两年间从 17.97% 恶化到 25.17%，而不看气象的 Chronos 只从 9.62% 漂到 13.45%——漂移集中在马萨诸塞与罗德岛，与这两州屋顶光伏的快速铺开一致。</p>
+<div class="meta" data-exp-tags></div>
+
+<table>
+  <caption>表 1 · 实验概要</caption>
+  <tbody>
+    <tr><td class="k">状态</td><td>已完成（2026-05-12，v1.6），线上服务运行中</td></tr>
+    <tr><td class="k">数据集</td><td>ISO-NE 八分区逐小时负荷 + NOAA HRRR 气象栅格，2019–2022</td></tr>
+    <tr><td class="k">技术路线</td><td>时序预测（多模态输入 → 未来 24 小时 × 8 分区）</td></tr>
+    <tr><td class="k">任务类型</td><td>多步多变量回归</td></tr>
+    <tr><td class="k">数据配置</td><td>自定义划分：按年份切分（验证 2021 全年 / 测试 2022-12-30 至 12-31 两日切片）</td></tr>
+    <tr><td class="k">模型</td><td>CNN-Transformer 联合编码器（4 层、4 头、pre-norm）+ Chronos-Bolt 零样本集成</td></tr>
+    <tr><td class="k">参数量</td><td>1,753,200（基线，实测自模型卡）；Chronos-Bolt-mini 2,100 万（外部权重，未微调）</td></tr>
+    <tr><td class="k">训练轮数</td><td>14 轮（基线，第 13 轮最优）</td></tr>
+    <tr><td class="k">训练耗时</td><td>22.6 小时（每轮 5,820 秒，NVIDIA A100）</td></tr>
+    <tr><td class="k">优化器</td><td>AdamW，余弦退火</td></tr>
+    <tr><td class="k">最终指标</td><td>测试 MAPE：基线 5.24% · Chronos 零样本 4.65% · <strong>分区加权集成 4.21%</strong></td></tr>
+  </tbody>
+</table>
+
+<figure>${heroFlowSVG({ data: "气象场 + 分区负荷 + 日历", model: "CNN-Transformer + Chronos", objective: "24×8 步 MAPE", xDim: "三路异构输入", yDim: "ℝ²⁴ˣ⁸" })}
+<figcaption>图 1 · 方法总览。三路输入被投影到同一个 token 序列上，交给 Transformer 编码器联合建模，再解码出未来 24 小时、8 个分区共 192 个需求值。最终系统还把一个零样本的时序基础模型并入预测。</figcaption></figure>
+
+<h2 class="section-title"><span class="hnum">1</span> 背景与问题定义</h2>
+
+<p class="lead">电网调度必须在前一天就确定第二天每小时的发电计划。预测误差每高一个百分点，都意味着更多的备用机组空转或更高的现货采购成本。</p>
+
+<figure>${dataShapeSVG({ id: "isone", sample: "7 通道 HRRR 栅格 + 8 分区负荷 + 44 维日历", tensor: "三路输入 → 统一 token 序列", tensorDesc: "空间 8×8 tokens × 时间步", label: "y ∈ ℝ^(24×8)", labelDesc: "未来 24 小时 × 8 分区 MWh", note: "训练时气象用 HRRR 的 f00 分析场；部署时换成 f01…f24 预报场——训练与部署的输入分布本就不同。" })}
+<figcaption>图 2 · 数据形状示意。输入是三路异构信号，输出是一个 24×8 的需求矩阵。注意训练与部署使用的气象场并非同一种产品。</figcaption></figure>
+
+<p>如图 2 所示，三个要素：</p>
+
+<ul>
+  <li><strong>数据</strong>：ISO-NE 公开的八个负荷分区（缅因 ME、新罕布什尔 NH、佛蒙特 VT、康涅狄格 CT、罗德岛 RI、东南马萨诸塞 SEMA、中西马萨诸塞 WCMA、大波士顿 NEMA_BOST）逐小时用电量；配套的 HRRR 气象栅格取 7 个与用电相关的通道（温度、湿度、风、辐射等）；日历特征是 44 维 one-hot（小时、星期、月份、节假日）。</li>
+  <li><strong>模型</strong>：卷积主干把每个时刻的气象栅格压成 8×8 = 64 个空间 token，与负荷历史 token、日历 token 拼成一个统一序列，交给 4 层 Transformer 编码器。因果直觉链是「气温升高 → 空调负荷上升；日照增强 → 屋顶光伏发电增加 → <em>电网侧</em>观测到的需求反而下降」。第二条链正是后文漂移的根源。</li>
+  <li><strong>目标</strong>：最小化八个分区、24 个小时上的平均绝对百分比误差（MAPE）。</li>
+</ul>
+
+<table>
+  <caption>表 2 · 问题的形式化定义</caption>
+  <tbody>
+    <tr><td class="k">输入空间 𝒳</td><td>气象 (B, S+24, 450, 449, 7) ⊕ 负荷 (B, S, 8) ⊕ 日历 (B, S+24, 44)</td></tr>
+    <tr><td class="k">输出空间 𝒴</td><td>ℝ<sup>24×8</sup>，逐小时逐分区的 MWh</td></tr>
+    <tr><td class="k">假设空间 ℋ</td><td>CNN-Transformer 的参数空间；集成时再加一个凸组合权重 α<sub>z</sub></td></tr>
+    <tr><td class="k">损失 ℒ</td><td>训练用均方误差；评估用 MAPE</td></tr>
+    <tr><td class="k">评价指标</td><td>MAPE（%），附自助法 95% 置信区间</td></tr>
+    <tr><td class="k">泛化目标</td><td>在<strong>未来的年份</strong>上保持精度——这是本实验最终失败的地方，见第 5.4 节</td></tr>
+  </tbody>
+</table>
+
+<p>见表 2，训练损失（MSE）与评估指标（MAPE）并不一致：MSE 惩罚绝对误差，因而偏向负荷大的分区；MAPE 惩罚相对误差，对负荷小的分区（如佛蒙特）更敏感。</p>
+
+<h2 class="section-title"><span class="hnum">2</span> 理论基础</h2>
+
+<p><strong>接入学习框架。</strong>这是一个带外生变量的多步时序预测问题。与<a href="#/forecasting/weather-tufts-24h">天气预报</a>那一篇不同，本任务的输入<em>包含</em>目标变量的历史，因此模型可以走捷径——直接学「明天这个小时的负荷 ≈ 今天这个小时的负荷」。</p>
+
+<p><strong>方法谱系。</strong>两条路线。<strong>专用模型</strong>在本任务的数据上从零训练，能吸收气象与日历这些领域信号，但只见过训练年份的模式。<strong>时序基础模型</strong>（如 Amazon 的 Chronos-Bolt）在数十亿个跨领域时间点上预训练，把时间序列当作「语言」来建模，<strong>零样本</strong>迁移到新序列，不做任何微调；代价是它只看历史数值、完全不看气象与日历。</p>
+
+<p><strong>集成。</strong>把两个预测按分区做凸组合：ŷ<sub>z</sub> = α<sub>z</sub>·ŷ<sub>基线,z</sub> + (1−α<sub>z</sub>)·ŷ<sub>Chronos,z</sub>。权重 α<sub>z</sub> 在一段验证窗口上拟合，无需重训任何一个模型。这属于推理期的后融合。</p>
+
+<p><strong>部署漂移。</strong>训练集反映的是历史的负荷—气象关系。若这个关系本身随时间改变（例如屋顶光伏大量并网，使得晴天正午的<em>净</em>需求大幅下降），那么一个越是依赖气象的模型，越会被这种改变所伤——因为它学到的「日照强 → 负荷高」的映射整个反转了。</p>
+
+<p><strong>选型依据。</strong>选择 Chronos-Bolt 而非其它基础模型，是因为它开源（Apache-2.0）、有多个尺寸可扫描、且推理足够快以支撑线上服务。</p>
+
+<h2 class="section-title"><span class="hnum">3</span> 实验框架</h2>
+
+<h3 class="section-sub"><span class="hnum">3.1</span> 网络结构</h3>
+
+<p>基线是一个<strong>联合编码器</strong>：卷积主干把 450×449×7 的气象栅格降采样成 8×8 的空间特征图（即每个时刻 64 个空间 token）；负荷历史与日历特征各经线性投影得到自己的 token；三者拼接后加上位置编码，送入 4 层、4 头、MLP 比率为 4 的 <strong>pre-norm</strong> Transformer 编码器（pre-norm 的选择与<a href="#/optimization/transformer-norm-reg">归一化与正则</a>一篇的结论一致：它不需要学习率预热）。最后由一个预测头解码出 24×8 个值。<strong>实测参数量 1,753,200</strong>，读自模型卡。</p>
+
+<p>另有两个被淘汰的架构变体，其结果保留在第 6 节。</p>
+
+<h3 class="section-sub"><span class="hnum">3.2</span> 数据与预处理</h3>
+
+<p>验证集为 2021 全年；测试集为 2022-12-30 与 12-31 两日的自评切片。训练用 HRRR 的 <code>f00</code> 分析场（即「已经发生的天气」），而线上部署时只能拿到 <code>f01…f24</code> 预报场（即「预测的天气」）。<strong>这一训练—部署的输入不一致本身就是一项系统性偏差</strong>，在第 7 节讨论。</p>
+
+<h3 class="section-sub"><span class="hnum">3.3</span> 目标函数与优化器</h3>
+
+<div class="plist">
+${pr("训练损失", "均方误差", "可微且数值稳定。评估指标 MAPE 在负荷接近零时会爆炸，不适合直接优化。")}
+${pr("优化器", "AdamW + 余弦退火", "与本站其它两个大模型实验保持一致。")}
+${pr("集成权重 α_z", "每个分区一个，在 2022 年的 14 天验证窗口上拟合", "分区加权优于全局单一权重：全局最优 4.60%，分区加权 4.33%（见表 6）。")}
+${pr("Chronos 上下文长度", "672 小时（28 天）", "扫描 {168, 336, 672, 1344} 后的最优值，见表 6。")}
+${pr("Chronos 模型尺寸", "bolt-mini（2,100 万参数）", "扫描 {tiny, mini, small, base} 后的部署选择，见表 6。")}
+</div>
+
+<h3 class="section-sub"><span class="hnum">3.4</span> 训练与验证协议</h3>
+
+<p><strong>检查点取验证 MAPE 最优的那一轮</strong>（第 13 轮，验证 MAPE 6.92%）。测试切片只在最后评估一次。Chronos <strong>完全不训练</strong>——它的权重是 Amazon 发布的原始权重，一个梯度步也没走过。集成权重 α<sub>z</sub> 在独立于测试切片的验证窗口上拟合。</p>
+
+<h3 class="section-sub"><span class="hnum">3.5</span> 训练流程</h3>
+
+<p>一次迭代：取一批窗口，卷积编码气象、投影负荷与日历、拼接、过 Transformer、解码 24×8 个值，与真值算 MSE，反向，AdamW 更新。一轮耗时约 5,820 秒。</p>
+
+<h3 class="section-sub"><span class="hnum">3.6</span> 环境与实验设置</h3>
+
+<div class="plist">
+${kv("硬件", "NVIDIA A100")}
+${kv("框架", "PyTorch")}
+${kv("基础模型", "amazon/chronos-bolt-{tiny,mini,small,base}（Apache-2.0，零样本使用）")}
+${kv("训练耗时", "22.6 小时 / 14 轮（实测自逐轮日志）")}
+${kv("线上服务", "HuggingFace Space <code>jeffliulab/predict-power</code>，每日 04:00 UTC 由 GitHub Actions 重建 7 天滚动回测")}
+${kv("论文", "<code>sources/…</code> 之外另见备份仓 <code>real-time-power-predict/docs/paper.pdf</code>")}
+</div>
+
+<h2 class="section-title"><span class="hnum">4</span> 实验结果</h2>
+
+<figure><div data-dl-chart="forecasting/iso-ne-day-ahead"></div>
+<figcaption>图 3 · CNN-Transformer 基线的完整训练曲线（14 轮），含训练损失、验证损失、总体验证 MAPE、八个分区各自的验证 MAPE、学习率与每轮耗时。数据来自当年的 <code>runs/cnn_transformer_baseline/logs/training_log.csv</code>，未经平滑或降采样。</figcaption></figure>
+
+<p>如图 3 所示，总体验证 MAPE 从首轮的 11.22% 单调降到第 13 轮的 6.92%，尚未出现过拟合的迹象——训练在第 14 轮被主动停止，是因为算力预算耗尽而非模型收敛。八条分区曲线的高度差异极大：缅因（ME）始终最低，康涅狄格（CT）始终最高。</p>
+
+<h2 class="section-title"><span class="hnum">5</span> 实验分析</h2>
+
+<h3 class="section-sub"><span class="hnum">5.1</span> 学习过程分阶段</h3>
+
+<p><strong>第一阶段（第 0–2 轮）</strong>：验证 MAPE 从 11.2% 降到约 9%，模型学到的是最粗的日周期——「白天用电多、深夜用电少」。<strong>第二阶段（第 3–13 轮）</strong>：缓慢降到 6.92%，模型开始利用气象与日历信号修正日周期的形状。<strong>没有第三阶段</strong>：训练在验证 MAPE 仍在下降时结束。这意味着 <strong>5.24% 的测试 MAPE 是一个未收敛模型的成绩</strong>，基线的真实上限尚未探明。</p>
+
+<h3 class="section-sub"><span class="hnum">5.2</span> 辅助曲线互证</h3>
+
+<p>如图 3 所示，八个分区的 MAPE 差异不是随机的，而是<strong>与分区负荷规模系统性相关</strong>。见表 3。</p>
+
+<table>
+  <caption>表 3 · 基线在测试切片上的分区 MAPE</caption>
+  <thead><tr><th>分区</th><th>MAPE</th><th>分区</th><th>MAPE</th></tr></thead>
+  <tbody>
+    <tr><td>ME（缅因）</td><td><strong>2.31%</strong></td><td>RI（罗德岛）</td><td>5.27%</td></tr>
+    <tr><td>NH（新罕布什尔）</td><td>3.69%</td><td>SEMA（东南马萨）</td><td>5.44%</td></tr>
+    <tr><td>VT（佛蒙特）</td><td>5.95%</td><td>WCMA（中西马萨）</td><td>5.87%</td></tr>
+    <tr><td>CT（康涅狄格）</td><td><strong>7.28%</strong></td><td>NEMA_BOST（大波士顿）</td><td>6.09%</td></tr>
+    <tr><td colspan="3">总体</td><td><strong>5.24%</strong></td></tr>
+  </tbody>
+</table>
+
+<p>见表 3，缅因的 MAPE 是康涅狄格的三分之一不到。缅因人口稀少、负荷曲线由工业基荷主导、形态平稳；康涅狄格与大波士顿人口稠密、住宅与商业负荷占比高、对气温与人类作息更敏感。<strong>模型在越接近「基荷」的分区上越准，在越接近「行为负荷」的分区上越差。</strong></p>
+
+<h3 class="section-sub"><span class="hnum">5.3</span> 定量对照</h3>
+
+<p>本实验有一个罕见的对照物：一个从未见过任何电力数据的<strong>零样本</strong>基础模型。</p>
+
+<table>
+  <caption>表 4 · 测试切片（2022-12-30/31）上的三方对照</caption>
+  <thead><tr><th>预测器</th><th>是否在本任务上训练</th><th>是否使用气象</th><th>测试 MAPE</th></tr></thead>
+  <tbody>
+    <tr><td>CNN-Transformer 基线</td><td>是（14 轮，22.6 小时）</td><td>是</td><td>5.24%</td></tr>
+    <tr><td>Chronos-Bolt-base（零样本）</td><td><strong>否</strong>（零个梯度步）</td><td><strong>否</strong></td><td><strong>4.65%</strong></td></tr>
+    <tr><td>分区加权集成（α = 0.15 / 0.85）</td><td>—</td><td>部分</td><td><strong>4.33%</strong></td></tr>
+    <tr><td>分区加权集成（换用 bolt-mini）</td><td>—</td><td>部分</td><td><strong>4.21%</strong></td></tr>
+  </tbody>
+</table>
+
+<p>见表 4，<strong>一个完全零样本的时序基础模型，单独使用就比在本任务上训练了 22.6 小时的专用模型准 0.59 个百分点。</strong>这是本实验最反直觉的结果。合理的解释有两条：其一，电力负荷有极强的日周期与周周期，这类模式在基础模型的预训练语料中大量出现，零样本迁移得很好；其二，基线只训了 14 轮、尚未收敛（见第 5.1 节），它的 5.24% 并非其能力上限。</p>
+
+<p>最优集成权重是 α<sub>基线</sub> = 0.15、β<sub>Chronos</sub> = 0.85——<strong>基线只贡献了 15% 的权重</strong>。但它贡献的那 15% 使 MAPE 从 4.65% 降到 4.33%，说明两个模型的误差确实互补：基线掌握气象与日历，Chronos 掌握序列自身的节律。分区层面的证据更直接：集成后缅因反而变差（2.31% → 3.09%），而康涅狄格大幅改善（7.28% → 5.21%）。<strong>在基线本就很准的分区上，引入 Chronos 是负收益。</strong>这正是必须<em>按分区</em>而非全局拟合权重的原因。</p>
+
+<h3 class="section-sub"><span class="hnum">5.4</span> 定性分析</h3>
+
+<p>本实验做了两类定性诊断：注意力图与部署漂移。</p>
+
+<figure>${srcImg(PW + "aggregate.png", 1886, 1834, "预测头对气象栅格的聚合注意力分布")}
+<figcaption>图 4 · 预测头对气象空间 token 的聚合注意力。引自当年 <code>runs/cnn_transformer_baseline/figures/attention/</code>，未经修改。</figcaption></figure>
+
+<figure>${srcImg(PW + "per_zone.png", 4013, 2231, "八个分区预测头各自的注意力分布")}
+<figcaption>图 5 · 八个分区预测头各自的空间注意力。引自当年同一目录，未经修改。</figcaption></figure>
+
+<p>如图 4 与图 5 所示，一个出乎意料的现象是：<strong>八个分区预测头中有七个共享几乎相同的全局注意力模式，而没有各自聚焦到本分区所在的地理位置。</strong>换言之，模型并没有学会「预测缅因的负荷就该看缅因上空的天气」。这削弱了「模型学到了空间物理关系」这一叙事——它更可能是把整个新英格兰的气象场当作一个笼统的「天气总体状况」摘要在用。当年报告把这一发现压进了论文附录，本站认为它足够重要，应当放在正文。</p>
+
+<figure>${srcImg(PW + "extreme_vs_mild.png", 3788, 1623, "极端天气与温和天气下的注意力对比")}
+<figcaption>图 6 · 极端天气日与温和天气日的注意力分布对比。引自当年同一目录，未经修改。</figcaption></figure>
+
+<p>如图 6 所示，极端天气日的注意力分布确实与温和日不同，说明气象通路并非完全空置。</p>
+
+<p><strong>部署漂移。</strong>这是本实验最有价值的发现，也是它作为一篇研讨会论文案例的原因。见表 5。</p>
+
+<table>
+  <caption>表 5 · 两个部署窗口之间的性能漂移</caption>
+  <thead><tr><th>预测器</th><th>W1（2025-05）</th><th>W2（2026-04/05）</th><th>恶化</th></tr></thead>
+  <tbody>
+    <tr><td>CNN-Transformer 基线（依赖气象）</td><td>17.97%</td><td>25.17%</td><td><strong>+7.20 个百分点</strong></td></tr>
+    <tr><td>Chronos-Bolt 零样本（不看气象）</td><td>9.62%</td><td>13.45%</td><td>+3.83 个百分点</td></tr>
+  </tbody>
+</table>
+
+<p>见表 5，两点值得注意。其一，<strong>在真实部署窗口上，两个模型的误差都远高于 2022 年自评切片</strong>（5.24% / 4.65%）——这是训练—部署输入不一致（f00 分析场 vs f01…f24 预报场）与时间外推共同作用的结果。其二，<strong>依赖气象的基线恶化得几乎是 Chronos 的两倍</strong>。当年的分区分解显示漂移锐利地集中在马萨诸塞与罗德岛，而这两州正是屋顶光伏（表后光伏）铺开最快的地方：晴天正午的太阳能发电抵消了电网侧的观测需求，使模型在训练集里学到的「日照强 → 负荷高」的映射在这些分区上部分反转。<strong>模型学得越「懂物理」，物理本身改变时它摔得越重。</strong></p>
+
+<h2 class="section-title"><span class="hnum">6</span> 消融与对比实验</h2>
+
+<p>三组消融，设计见表 6。</p>
+
+<table>
+  <caption>表 6 · 消融实验设计</caption>
+  <thead><tr><th>组</th><th>变动</th><th>其余变量</th><th>检验目标</th></tr></thead>
+  <tbody>
+    <tr><td>架构</td><td>联合编码器 vs 编码器-解码器 vs 加未来气象交叉注意力</td><td>数据、损失、优化器固定</td><td>更复杂的架构是否更好</td></tr>
+    <tr><td>Chronos 上下文长度</td><td>{168, 336, 672, 1344} 小时</td><td>模型尺寸固定为 base</td><td>看多久的历史最有用</td></tr>
+    <tr><td>Chronos 模型尺寸</td><td>{tiny, mini, small, base}</td><td>上下文长度固定为 672</td><td>更大的基础模型是否更好</td></tr>
+  </tbody>
+</table>
+
+<figure><div data-dl-compare="forecasting/power-arch-compare"></div>
+<figcaption>图 7 · 三种架构的验证 MAPE 曲线对比。注意三者训练轮数不同（基线与 v1 各 14 轮，v2 只有 6 轮记录），曲线长度因此不等——这是当年的真实情况，未作补齐。数据由 <code>scripts/export_compare.py</code> 从各 run 的逐轮日志导出。</figcaption></figure>
+
+<table>
+  <caption>表 7 · 架构消融结果</caption>
+  <thead><tr><th>架构</th><th>参数量</th><th>验证 MAPE</th><th>测试 MAPE</th><th>结论</th></tr></thead>
+  <tbody>
+    <tr><td>联合编码器（基线）</td><td>1,753,200</td><td>6.92%（第 13 轮）</td><td><strong>5.24%</strong></td><td>最优</td></tr>
+    <tr><td>编码器-解码器 v1（历史-空间交叉注意力）</td><td>2,286,192</td><td>8.63%（第 6 轮）</td><td>6.82%</td><td>输给基线 1.58 个百分点</td></tr>
+    <tr><td>编码器-解码器 v2（历史 + 未来气象交叉注意力）</td><td>2,419,312</td><td>8.72%（第 13 轮）</td><td>9.27%</td><td>输给 v1 2.45 个百分点，且训练不足</td></tr>
+  </tbody>
+</table>
+
+<p>如图 7 与表 7 所示，<strong>更复杂的架构反而更差。</strong>v2 额外获得了「未来 24 小时的气象预报」这一信息通路，却输给了看不到未来气象的 v1——这说明<strong>信息可及性本身并不保证被利用</strong>。当年的模型卡把这归因于训练不足（v2 只训到一个明显未收敛的点），这一解释是可信的，但也意味着这次消融<strong>没有真正回答「未来气象交叉注意力是否有用」</strong>。</p>
+
+<table>
+  <caption>表 8 · Chronos 零样本的两组消融（测试 MAPE）</caption>
+  <thead><tr><th>变量</th><th>取值</th><th>Chronos 单独</th><th>分区加权集成</th><th>最优 α（基线权重）</th></tr></thead>
+  <tbody>
+    <tr><td rowspan="4">上下文长度（尺寸 = base）</td><td>168 小时</td><td>5.06%</td><td>4.71%</td><td>0.30</td></tr>
+    <tr><td>336 小时</td><td>4.94%</td><td>4.51%</td><td>0.20</td></tr>
+    <tr><td><strong>672 小时</strong></td><td><strong>4.65%</strong></td><td><strong>4.33%</strong></td><td>0.15</td></tr>
+    <tr><td>1344 小时</td><td>5.18%</td><td>4.78%</td><td>0.15</td></tr>
+    <tr><td rowspan="4">模型尺寸（上下文 = 672）</td><td>tiny</td><td><strong>4.21%</strong></td><td>4.29%</td><td>0.25</td></tr>
+    <tr><td><strong>mini</strong>（部署选择）</td><td>4.26%</td><td><strong>4.21%</strong></td><td>0.25</td></tr>
+    <tr><td>small</td><td>4.45%</td><td>4.30%</td><td>0.20</td></tr>
+    <tr><td>base</td><td>4.65%</td><td>4.33%</td><td>0.15</td></tr>
+  </tbody>
+</table>
+
+<p>见表 8，两条结论都与直觉相反：</p>
+
+<ol>
+  <li><strong>上下文长度存在最优值，不是越长越好。</strong>672 小时（4 周）最佳；拉长到 1344 小时（8 周）反而恶化 0.53 个百分点——太久远的历史引入了季节性错位的噪声。</li>
+  <li><strong>基础模型越大越差。</strong>tiny 单独使用即达 4.21%，而参数量大十倍的 base 只有 4.65%。集成之后这一趋势被部分抹平（4.29% vs 4.33%），但方向不变。当年最终部署的是 mini，其集成成绩 4.21% 与 tiny 单独使用持平。<strong>在这个任务上，把 tiny 单独拿去部署，效果与整套集成方案相同，且完全不需要训练那个基线。</strong>这一点当年的报告没有点破。</li>
+</ol>
+
+<p>需要注意，表 8 的测试切片只有两天（2022-12-30/31）、48 个小时 × 8 个分区。0.05 个百分点级别的差异（如 tiny 的 4.21% 与 mini 的 4.26%）在这个样本量下不具备统计意义。</p>
+
+<h2 class="section-title"><span class="hnum">7</span> 局限性</h2>
+
+<ul>
+  <li><strong>测试切片只有两天。</strong>2022-12-30 与 12-31 是冬季、且横跨新年假期，其负荷形态并不代表全年。表 4 与表 8 中所有小于 0.2 个百分点的差异都不应被采信。这是本实验最严重的方法学问题。</li>
+  <li><strong>基线未收敛。</strong>训练在验证 MAPE 仍在下降时因算力耗尽而停止（第 14 轮）。因此「零样本基础模型胜过训练模型」这一结论的强度被削弱——它比的是「未收敛的专用模型」。</li>
+  <li><strong>训练与部署的气象输入不是同一种产品。</strong>训练用 HRRR 分析场 <code>f00</code>（事后的真值），部署用预报场 <code>f01…f24</code>（含预报误差）。这一系统性偏差可以解释部署 MAPE（17.97%）远高于自评 MAPE（5.24%）的很大一部分，但当年未做定量分解。</li>
+  <li><strong>架构消融被训练预算污染。</strong>v2 只训到明显未收敛的程度，因此「未来气象交叉注意力无用」这一结论<strong>未被真正检验</strong>。</li>
+  <li><strong>注意力诊断削弱了模型的可解释性叙事。</strong>八个分区头中七个共享全局注意力模式，未做地理定位。这说明模型可能只是把气象场当作一个粗粒度的天气摘要在用。</li>
+  <li><strong>集成权重在 2022 年拟合，却用于 2025/2026 的部署窗口。</strong>漂移研究中报告的基线权重 α 是否仍然最优，当年未检验。v1.6 提出的「漂移加权重新拟合」正是针对这一点，但其效果的独立验证不在本页数据范围内。</li>
+  <li><strong>单次训练，无种子重复。</strong></li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">8</span> 结论与未来工作</h2>
+
+<ol>
+  <li><strong>零样本的时序基础模型是一个极强的基线。</strong>Chronos-Bolt 一个梯度步都没走，就以 4.65% 击败了训练 22.6 小时的专用模型（5.24%）。任何时序预测项目在动手训练之前，都应当先跑一遍零样本基础模型。</li>
+  <li><strong>集成是有价值的，但价值来自误差互补而非模型强弱。</strong>最优权重给基线只留 15%，然而这 15% 把 MAPE 从 4.65% 降到 4.33%。分区层面上，基线在缅因帮倒忙、在康涅狄格帮大忙——权重必须按分区拟合。</li>
+  <li><strong>更大不等于更好。</strong>Chronos 的四个尺寸中，最小的 tiny 单独使用效果最佳；上下文长度也存在 672 小时这个最优值。</li>
+  <li><strong>依赖气象的模型对世界的改变更脆弱。</strong>两年间，基线恶化 7.20 个百分点，不看气象的 Chronos 只恶化 3.83 个百分点，且漂移集中在屋顶光伏铺开最快的两个州。这是一个关于「学到的物理关系本身会过时」的具体案例。</li>
+</ol>
+
+<p>下一步：把测试集从两天扩展到完整年份以获得统计效力；把基线训到收敛后重做表 4 的对照；用 HRRR 预报场重训基线以消除训练—部署的输入不一致；检验「tiny 单独部署」是否真能替代整套集成方案。</p>
+
+<h2 class="section-title appendix">附录 · 关于本报告</h2>
+
+<p><strong>理论深度。</strong>第 2 节不推导 Transformer 的注意力计算式，也不介绍 Chronos 的分词与预训练细节。</p>
+
+<p><strong>数据来源。</strong>本页的曲线（图 3、图 7）来自当年真实的逐轮日志，由 <code>scripts/export_run.py</code> 与 <code>scripts/export_compare.py</code> 从备份仓库 <code>real-time-power-predict</code> 的 <code>runs/*/logs/training_log.csv</code> 导出，未经平滑或降采样。表 1 与表 7 的参数量、最优轮次读自 <code>pretrained_models/*/README.md</code>（模型卡）；表 3 的分区 MAPE 读自 <code>runs/foundation_ensemble/eval_test_2022_last2d_2way.json</code>；表 8 的两组消融数字逐个读自 <code>runs/foundation_ensemble/ablation_summary.json</code>；表 5 的漂移数字引自仓库 README 与 <code>docs/paper.pdf</code>。图 4 至图 6 的注意力图引自 <code>runs/cnn_transformer_baseline/figures/attention/</code>，未经修改。</p>
+
+<p><strong>本站所做的补充。</strong>可交互的训练曲线、第 5.2 节关于「基荷分区 vs 行为负荷分区」的解释、第 5.3 节关于「集成在缅因是负收益」的分区级分析、第 5.4 节把注意力诊断从论文附录提到正文、第 6 节关于「tiny 单独部署即可达到整套集成效果」的观察，以及第 7 节关于训练—部署输入不一致的讨论，均为本站新增。所有原始数字与图像一字未删。</p>
+
+<p><strong>参考文献。</strong></p>
+<ol class="refs">
+  <li>A. F. Ansari, L. Stella, C. Turkmen, et al. Chronos: Learning the language of time series. <em>TMLR</em>, 2024. <a href="https://arxiv.org/abs/2403.07815">arXiv:2403.07815</a></li>
+  <li>A. Vaswani, N. Shazeer, N. Parmar, et al. Attention is all you need. <em>NeurIPS</em>, 2017. <a href="https://arxiv.org/abs/1706.03762">arXiv:1706.03762</a></li>
+  <li>R. Xiong, Y. Yang, D. He, et al. On layer normalization in the Transformer architecture. <em>ICML</em>, 2020. <a href="https://arxiv.org/abs/2002.04745">arXiv:2002.04745</a></li>
+  <li>J. Quiñonero-Candela, M. Sugiyama, A. Schwaighofer, N. D. Lawrence (eds). <em>Dataset Shift in Machine Learning</em>. MIT Press, 2009.</li>
+  <li>ISO New England. Zonal Information &amp; Hourly Load Data.</li>
+</ol>
+`;

@@ -95,7 +95,7 @@ window.DL_TREE = {
               id: "maml-few-shot", title: "MAML 小样本图像分类",
               dataset: "Mini-ImageNet", route: "元学习",
               algo: "MAML", framework: "PyTorch",
-              status: "planned", date: "2025-12-15",
+              status: "done", date: "2025-12-15",
               blurb: "Mini-ImageNet 上以 MAML 做 N-way K-shot 分类，与微调基线对比，并扫描 N、K 与内循环步数。"
             }
           ]
@@ -120,7 +120,7 @@ window.DL_TREE = {
               id: "weather-tufts-24h", title: "Tufts 校园 24 小时天气预报",
               dataset: "HRRR 3km", route: "时序",
               algo: "CNN / ResNet-18 / ConvNeXt / ViT", framework: "PyTorch",
-              status: "planned", date: "2026-04-06",
+              status: "done", date: "2026-04-06",
               blurb: "以 42 通道 HRRR 再分析场预报 Tufts 校园 24 小时后的温度、湿度、风速与降水，6 种架构横向对比。"
             }
           ]
@@ -133,7 +133,7 @@ window.DL_TREE = {
               id: "iso-ne-day-ahead", title: "ISO-NE 日前电力需求预测",
               dataset: "ISO-NE · HRRR", route: "时序",
               algo: "CNN-Transformer + Chronos 集成", framework: "PyTorch",
-              status: "planned", date: "2026-05-12",
+              status: "done", date: "2026-05-12",
               blurb: "多模态 CNN-Transformer 预测新英格兰 8 分区日前负荷，与时序基础模型零样本集成；含一次真实的部署漂移研究。"
             }
           ]
