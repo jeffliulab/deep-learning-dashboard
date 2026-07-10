@@ -3150,3 +3150,260 @@ ${kv("复现命令", "<code>python3 reruns/ee141-llm-watermark/run.py --model ./
   <li>Qwen Team. Qwen2.5 technical report. <em>arXiv</em>, 2024. <a href="https://arxiv.org/abs/2412.15115">arXiv:2412.15115</a></li>
 </ol>
 `;
+
+/* ---------- 网络配置：DQN 卷积网络（Nature 2015 结构，实测参数量由组件算） ---------- */
+function dqnCfg() {
+  return {
+    aria: "DQN 卷积网络架构", markerId: "mkNetDQN",
+    input: { label: "s ∈ ℝ⁴ˣ⁸⁴ˣ⁸⁴", items: ["4 帧堆叠", "灰度 84×84", "归一化 [0,1]"] },
+    layers: [
+      { type: "conv", cin: 4, cout: 32, k: 8, act: "ReLU", inShape: "4×84×84", outShape: "32×20×20" },
+      { type: "conv", cin: 32, cout: 64, k: 4, act: "ReLU", inShape: "32×20×20", outShape: "64×9×9" },
+      { type: "conv", cin: 64, cout: 64, k: 3, act: "ReLU", inShape: "64×9×9", outShape: "64×7×7" },
+      { type: "flatten", inShape: "64×7×7", out: 3136 },
+      { type: "fc", in: 3136, out: 512, act: "ReLU" }
+    ],
+    head: { type: "plain", main: "Q(s,·) ∈ ℝ⁴", sub: "四个动作的价值", outDim: 4 }
+  };
+}
+
+/* ===================== Breakout · 表格 Q-learning 与 DQN ===================== */
+var BO = "reinforcement-learning/breakout-qlearning-dqn/";
+window.DL_CONTENT["reinforcement-learning/breakout-qlearning-dqn"] = `
+<h1 class="page-h1">Breakout · 表格 Q-learning 与 DQN</h1>
+<p class="dek abstract"><strong>摘要：</strong>本实验分两步走通强化学习：先用表格 Q-learning 解一个状态空间被压到 35,200 的简化版打砖块，再用深度 Q 网络（DQN）从原始像素直接学完整的 Atari Breakout。表格版验证了 Q-learning 的核心循环在可枚举状态上确实收敛；DQN 版则把这套思路推广到 84×84 的画面上，用一张三层卷积网络逼近 Q 函数，配合经验回放与目标网络稳定训练。随训练步数从 20 万增到 600 万，评估奖励从 15 分逐级升到峰值 175 分，并自发学会了「打隧道」策略——先在墙的一侧凿穿一条通道，让球钻到砖墙背后连续得分。本页把当年 200 万步那次训练的两百万个数据点降采样后重新画成可交互曲线。需要更正原报告的一处口径：以 Nature 2015 的人类基准（Breakout 31.8 分）衡量，175 分是<strong>远超</strong>人类水平，而非「达到」。</p>
+<div class="meta" data-exp-tags></div>
+
+<table>
+  <caption>表 1 · 实验概要</caption>
+  <tbody>
+    <tr><td class="k">状态</td><td>已完成（2025-05-06，未重跑——600 万步训练成本过高）</td></tr>
+    <tr><td class="k">数据集</td><td>不适用（强化学习，环境为 Gymnasium 的 Breakout-v5）</td></tr>
+    <tr><td class="k">技术路线</td><td>强化学习（值函数方法）</td></tr>
+    <tr><td class="k">任务类型</td><td>从像素学控制策略（离散动作）</td></tr>
+    <tr><td class="k">数据配置</td><td>标准环境（Atari Breakout；简化版为自制的 10×10 栅格）</td></tr>
+    <tr><td class="k">模型</td><td>表格 Q（简化版）· 三层卷积 DQN（完整版，Nature 2015 结构）</td></tr>
+    <tr><td class="k">参数量</td><td>1,686,180（DQN，实测自结构）</td></tr>
+    <tr><td class="k">训练步数</td><td>表格 100,000 回合；DQN 分 20 万 / 100 万 / 200 万 / 600 万四档</td></tr>
+    <tr><td class="k">训练耗时</td><td>未记录</td></tr>
+    <tr><td class="k">优化器</td><td>DQN：Adam(lr = 1e-4)，Huber 损失，梯度裁剪</td></tr>
+    <tr><td class="k">最终指标</td><td>600 万步评估奖励峰值 175；单局最高分 287（打隧道）</td></tr>
+  </tbody>
+</table>
+
+<figure>${heroFlowSVG({ data: "Breakout 环境", model: "Q-learning / DQN", objective: "累积折扣回报", xDim: "画面 s", yDim: "动作价值 Q" })}
+<figcaption>图 1 · 方法总览。与监督学习不同，强化学习没有标注数据——智能体通过与环境反复交互、从奖励中学习。这里被学习的是动作价值函数 Q(s, a)：给定当前画面，估计每个动作的长期回报。</figcaption></figure>
+
+<h2 class="section-title"><span class="hnum">1</span> 背景与问题定义</h2>
+
+<p class="lead">让一个智能体只看游戏画面、不被告知任何规则，通过反复试错学会玩打砖块。</p>
+
+<figure>${dataShapeSVG({ id: "atari", sample: "连续 4 帧游戏画面", tensor: "s ∈ ℝ^(4×84×84)", tensorDesc: "帧堆叠 × 高 × 宽", label: "a ∈ {停, 发球, 左, 右}", labelDesc: "四个离散动作", note: "堆叠 4 帧是为了让静态画面携带运动信息（球的速度与方向）——单帧无法判断球往哪飞。" })}
+<figcaption>图 2 · 状态与动作示意。为了从静态画面推断运动，把连续 4 帧灰度图堆叠成状态；动作是四个离散选择。</figcaption></figure>
+
+<p>如图 2 所示，三个要素：</p>
+
+<ul>
+  <li><strong>数据</strong>：没有预先标注的数据集。智能体在环境里行动、观察结果、获得奖励（击碎砖块得分、漏球扣分），数据在交互中即时产生。</li>
+  <li><strong>模型</strong>：一个估计动作价值 Q(s, a) 的函数。简化版用一张查找表（状态可枚举）；完整版用一张卷积网络（状态是像素，不可枚举）。因果直觉链是「卷积识别球与挡板的位置 → 网络估计每个动作的长期价值 → 选价值最高的动作 → 挡板移动接球 → 得分反馈回来修正价值估计」。</li>
+  <li><strong>目标</strong>：最大化一局游戏的累积折扣回报，即长远看能得多少分。</li>
+</ul>
+
+<table>
+  <caption>表 2 · 问题的形式化定义（马尔可夫决策过程）</caption>
+  <tbody>
+    <tr><td class="k">状态 s</td><td>简化版：(球x, 球y, 速度x, 速度y, 挡板x, 剩余砖块)；完整版：4 帧 84×84 画面</td></tr>
+    <tr><td class="k">动作 a</td><td>{停, 发球, 左移, 右移}</td></tr>
+    <tr><td class="k">奖励 r</td><td>击碎砖块 +（分数），漏球 −（惩罚），简化版另加每步 −0.1 促使效率</td></tr>
+    <tr><td class="k">状态转移</td><td>由游戏引擎决定，智能体未知</td></tr>
+    <tr><td class="k">目标</td><td>最大化 E[Σ γ<sup>t</sup> r<sub>t</sub>]，折扣因子 γ = 0.99</td></tr>
+    <tr><td class="k">学习对象</td><td>动作价值函数 Q(s, a) = 从 s 出发、执行 a、其后最优的期望回报</td></tr>
+  </tbody>
+</table>
+
+<p>见表 2，简化版的状态空间是 10×10×2×2×8×11 = 35,200，可以塞进一张表；完整版的画面状态多达 256<sup>4×84×84</sup> 量级，唯有用函数逼近。</p>
+
+<h2 class="section-title"><span class="hnum">2</span> 理论基础</h2>
+
+<p><strong>接入学习框架。</strong>强化学习最小化的不是一个固定数据集上的损失，而是一个通过交互不断变化的目标。<strong>Q-learning</strong> 的核心是贝尔曼最优方程：一个状态-动作对的价值，等于即时奖励加上下一状态里最优动作价值的折扣。它以此为目标，逐步修正 Q 的估计：Q(s,a) ← Q(s,a) + α·[r + γ·max<sub>a′</sub>Q(s′,a′) − Q(s,a)]。方括号里的量即<strong>时序差分误差</strong>（TD 误差）。</p>
+
+<p><strong>方法谱系。</strong>当状态可枚举时，Q 是一张表，直接更新即可，且在温和条件下保证收敛。当状态是高维像素时，表放不下，改用<strong>函数逼近</strong>——用一张神经网络 Q<sub>θ</sub>(s, a) 拟合 Q，这就是 DQN。但朴素地把神经网络套进 Q-learning 会训练不稳定，原因有二：相邻样本高度相关，且 TD 目标本身随网络更新而漂移。</p>
+
+<p><strong>DQN 的两个稳定器</strong>（Mnih 等人，2015）。<strong>经验回放</strong>：把交互产生的转移 (s, a, r, s′) 存进一个缓冲区，训练时从中随机采样，打破样本间的时序相关。<strong>目标网络</strong>：另存一份延迟更新的网络专门计算 TD 目标，使目标在一段时间内保持固定、不随主网络抖动。此外本实验用 <strong>Huber 损失</strong>（对大 TD 误差不平方、只线性惩罚）进一步抑制离群值导致的梯度爆炸。</p>
+
+<p><strong>探索–利用。</strong>ε-贪心策略：以概率 ε 随机探索、以概率 1−ε 选当前最优动作。ε 随训练线性衰减——早期多探索、后期多利用。</p>
+
+<p><strong>选型依据。</strong>先做表格版，是为了在一个能保证收敛的设定里验证 Q-learning 的循环写对了；再上 DQN，是为了检验同一套思路在函数逼近下能否扩展到真实像素。</p>
+
+<h2 class="section-title"><span class="hnum">3</span> 实验框架</h2>
+
+<h3 class="section-sub"><span class="hnum">3.1</span> 网络结构</h3>
+
+<p>表格版没有网络（Q 是一张 35,200 × 4 的表）。DQN 版采用 Nature 2015 的经典结构：三层卷积（8×8 步长 4、4×4 步长 2、3×3 步长 1）逐级压缩画面，展平后接一层 512 单元的全连接，最后输出 4 个动作的 Q 值。</p>
+
+<figure>${DLNet.svg(dqnCfg())}
+<figcaption>图 3 · DQN 卷积网络的层序列与逐层参数量。输入是 4 帧堆叠的 84×84 灰度画面，输出是 4 个动作各自的 Q 值。合计 1,686,180 由维度实时计算。</figcaption></figure>
+
+<p>如图 3 所示，参数集中在展平后的第一层全连接（3136 → 512，约 161 万，占 95%）。三层卷积合计不到 6 万参数，却承担了从像素到特征的全部工作。</p>
+
+<h3 class="section-sub"><span class="hnum">3.2</span> 状态与动作</h3>
+
+<p>画面先裁剪、缩放到 84×84、转灰度、归一化到 [0,1]，再堆叠连续 4 帧构成状态——单帧无法体现球的运动方向，堆叠 4 帧才能。动作空间是 4 个离散选择。</p>
+
+<h3 class="section-sub"><span class="hnum">3.3</span> 目标函数与优化器</h3>
+
+<p>DQN 最小化 TD 误差的 Huber 损失。关键超参如下。<strong>注意：这些是 200 万步基线那次的配置；扩展到 600 万步时部分超参有调整</strong>（见第 6 节）。</p>
+
+<div class="plist">
+${pr("优化器", "Adam(lr = 1e-4)", "DQN 的常用学习率；配合 Huber 损失与梯度裁剪保证稳定。")}
+${pr("折扣因子 γ", "0.99", "重视长期回报——打砖块需要连续接球，短视会学不会。")}
+${pr("回放缓冲区", "70,000（200 万步）/ 100,000（600 万步）", "越大越能打破相关性，但受内存限制；帧以 uint8 存储省约 75% 内存。")}
+${pr("批大小", "64（200 万步基线）", "从缓冲区随机采样的批大小。")}
+${pr("目标网络更新频率", "每 500 步（200 万步基线）", "目标网络延迟同步，使 TD 目标在此期间固定。")}
+${pr("ε 衰减", "1.0 → 0.05（200 万步）；600 万步为三段式 0.05→0.005", "早期充分探索、后期精细利用。")}
+</div>
+
+<h3 class="section-sub"><span class="hnum">3.4</span> 训练与评估协议</h3>
+
+<p>每次迭代与环境交互若干步、采样一批做一次梯度更新。每隔固定迭代数（本次导出的 200 万步 run 为每 5 万步）做一次评估：用当前策略跑几局、记录平均奖励。评估奖励是衡量策略好坏的主指标。</p>
+
+<h3 class="section-sub"><span class="hnum">3.5</span> 训练流程</h3>
+
+<p>先用随机策略预填充回放缓冲区，再进入主循环：交互→存入缓冲区→采样→算 Huber 损失→更新主网络→定期同步目标网络→衰减 ε。</p>
+
+<h3 class="section-sub"><span class="hnum">3.6</span> 环境与实验设置</h3>
+
+<div class="plist">
+${kv("环境", "Gymnasium ALE/Breakout-v5")}
+${kv("框架", "PyTorch")}
+${kv("帧预处理", "裁剪 → 84×84 灰度 → 归一化 → 4 帧堆叠")}
+${kv("演示视频", "普通高分 <code>youtu.be/bV3nYO7sIQY</code> · 287 分打隧道 <code>youtu.be/3Quh8cz5umc</code>")}
+${kv("源码", "<code>github.com/jeffliulab/rl_brick_game</code>")}
+</div>
+
+<h2 class="section-title"><span class="hnum">4</span> 实验结果</h2>
+
+<p>本页的可交互曲线来自当年 <strong>200 万步</strong>那次训练留下的完整归档（<code>training_history_iter_final.npz</code>）。其中逐迭代记录的三条曲线（回合奖励、TD 损失、ε）各有<strong>两百万个原始数据点</strong>，直接塞进浏览器会卡死，因此按每 1000 步取块均值降采样到 2000 点；评估奖励（40 点）与内存占用（200 点）点数本就少，原样保留。</p>
+
+<figure><div data-dl-chart="reinforcement-learning/breakout-dqn-2m"></div>
+<figcaption>图 4 · 200 万步 DQN 训练的完整曲线：评估平均奖励、每回合奖励、TD 损失、ε 衰减、内存占用。逐迭代曲线经块均值降采样（窗口 1000 步），评估奖励与内存曲线为原始点。数据来自 <code>training_history_iter_final.npz</code>。</figcaption></figure>
+
+<p>如图 4 所示：ε 从 1.0 平滑衰减到 0.05；评估平均奖励在训练早期为 0（智能体还不会接球），此后逐级爬升，在这段 200 万步训练里峰值达到约 115 分；TD 损失并不像监督学习那样单调下降，而是先降后升再趋稳——这在 DQN 里是正常的，因为随着策略变强、智能体见到的状态分布也在变，学习目标一直在移动。</p>
+
+<h2 class="section-title"><span class="hnum">5</span> 实验分析</h2>
+
+<h3 class="section-sub"><span class="hnum">5.1</span> 学习过程分阶段</h3>
+
+<p>如图 4 所示，训练可分三段。<strong>探索期（前约 30 万步，ε 高）</strong>：评估奖励贴近 0，智能体大部分时间在随机乱动、连球都接不稳。<strong>成长期（约 30 万–150 万步）</strong>：评估奖励快速爬升，智能体学会了稳定接球并有意识地瞄准砖块；每回合奖励的滑动均值也同步抬高。<strong>精炼期（150 万步之后）</strong>：评估奖励在高位大幅震荡——DQN 的评估奖励天然噪声大，因为每次评估只跑几局，而 Breakout 的单局分数方差很大。</p>
+
+<p>TD 损失曲线值得单独一提：它在约 2.5 万步处有一个明显的先降后升的转折。这不是训练变差，而是<strong>回放缓冲区从「全是随机策略的经验」过渡到「开始包含有意义的经验」</strong>时，学习目标发生了一次重定向。这条曲线的形态与监督学习截然不同，是 RL 的典型特征。</p>
+
+<h3 class="section-sub"><span class="hnum">5.2</span> 表格版作为对照</h3>
+
+<figure><div class="frames">
+  ${srcImg(BO + "bo-p04-03.png", 1200, 500, "简化版 Q-learning 的回合奖励与成功率曲线")}
+</div>
+<figcaption>图 5 · 简化版 Breakout 上表格 Q-learning 的学习曲线（回合奖励与成功率）。引自当年报告第 4 页，未经修改。</figcaption></figure>
+
+<p>如图 5 所示，在状态空间被压到 35,200 的简化环境里，表格 Q-learning 的回合奖励与成功率都稳定上升并收敛——这证明 Q-learning 的核心循环实现正确。表格版的意义正在于此：它在一个<strong>能保证收敛</strong>的设定里排除了「算法写错」的可能，使得 DQN 版一旦出问题，就能确定问题出在函数逼近而非 Q-learning 本身。</p>
+
+<h3 class="section-sub"><span class="hnum">5.3</span> 定量对照与人类基准的更正</h3>
+
+<p>随训练步数增加，评估奖励逐级提升，见表 3。</p>
+
+<table>
+  <caption>表 3 · 不同训练步数下的评估奖励</caption>
+  <thead><tr><th>训练步数</th><th>评估奖励（近似）</th><th>对应图</th></tr></thead>
+  <tbody>
+    <tr><td>20 万步</td><td>峰值 &gt; 15</td><td>图 6 上</td></tr>
+    <tr><td>100 万步</td><td>峰值 &gt; 60，稳定 &gt; 30</td><td>图 6 中</td></tr>
+    <tr><td>200 万步</td><td>峰值 &gt; 100，稳定 &gt; 40（本页图 4）</td><td>图 6 下</td></tr>
+    <tr><td>600 万步</td><td><strong>峰值 175</strong>，多数局 50–100，单局最高 287</td><td>见第 6 节</td></tr>
+  </tbody>
+</table>
+
+<figure><div class="frames">
+  ${srcImg(BO + "bo-p07-04.png", 2800, 2000, "20 万步 DQN 的四联学习曲线")}
+  ${srcImg(BO + "bo-p09-06.png", 3200, 2400, "200 万步 DQN 的四联学习曲线")}
+</div>
+<figcaption>图 6 · 上为 20 万步（当年报告第 7 页），下为 200 万步（第 9 页）的 DQN 学习曲线。引自当年报告，未经修改。</figcaption></figure>
+
+<p>如图 6 与表 3 所示，评估奖励随训练步数单调提升。但当年报告在描述 600 万步的 175 分时，措辞需要更正。</p>
+
+<p><strong>人类基准口径的更正。</strong>当年报告称 175 分「达到了人类水平」（reached the level of human players），同时又在别处写「人类专家通常得分 30 以上」——<strong>这两处自相矛盾</strong>。对照 Mnih 等人 2015 年发表于 <em>Nature</em> 的 DQN 论文附表，Breakout 上职业人类测试员的平均得分是 <strong>31.8 分</strong>，而 DeepMind 的 DQN 平均得分是 <strong>401.2 分</strong>。据此：</p>
+
+<ul>
+  <li><strong>175 分不是「达到」人类水平，而是远超。</strong>以 31.8 为人类基准，175 分约为其 5.5 倍；即便是「多数局 50–100 分」这个更保守的区间，也已是人类基准的 1.6 至 3.1 倍。原报告<strong>低估</strong>了自己的成绩。</li>
+  <li><strong>但拿峰值比人家的均值是不对等的。</strong>Nature 论文的 31.8 与 401.2 都是<em>多局平均</em>，而 175 是<em>单次评估的峰值</em>。可比的说法是：本次训练的评估奖励<em>均值</em>（50–100）已显著超过人类基准 31.8，但仍明显低于 DeepMind DQN 的均值 401.2——差距主要来自回放缓冲区容量（本次 10 万条 vs 原文 100 万条）与总训练步数。</li>
+</ul>
+
+<p>完整的更正论证见仓库内 <code>docs/科学性复核.md</code>。</p>
+
+<h3 class="section-sub"><span class="hnum">5.4</span> 定性分析：自发学出的打隧道策略</h3>
+
+<figure><div class="frames">
+  ${srcImg(BO + "bo-p11-08.png", 1223, 957, "打隧道策略的高分截图之一")}
+  ${srcImg(BO + "bo-p11-09.png", 1220, 964, "打隧道策略的高分截图之二")}
+</div>
+<figcaption>图 7 · 单局 287 分的截图：智能体先在砖墙一侧凿穿一条通道，把球送到墙后连续反弹得分。引自当年报告第 11 页，未经修改。对应视频 <code>youtu.be/3Quh8cz5umc</code>。</figcaption></figure>
+
+<p>如图 7 所示，训练到位的智能体<strong>自发地发现了「打隧道」策略</strong>：不是均匀地敲砖，而是先集中火力在墙的一侧凿穿一条竖直通道，让球钻到砖墙<em>背后</em>，在顶壁与砖块之间连续反弹、一次得大量分。这个策略没有任何人教过它——它纯粹是从「最大化累积回报」这个目标里涌现出来的。这正是强化学习最引人注目的地方：智能体能发现设计者未曾预想的高级策略。当年报告记录到打隧道现象在 50 局评估中出现了 5 次，单局最高 287 分。</p>
+
+<h2 class="section-title"><span class="hnum">6</span> 消融与对比实验</h2>
+
+<p>训练步数本身构成一次「越训越好」的纵向对比（表 3、图 6）。此外，从 200 万步扩展到 600 万步时，为适应更长训练调整了两个超参，构成一次配置对比，见表 4。</p>
+
+<table>
+  <caption>表 4 · 200 万步基线与 600 万步扩展的配置差异</caption>
+  <thead><tr><th>超参</th><th>200 万步基线</th><th>600 万步扩展</th><th>理由</th></tr></thead>
+  <tbody>
+    <tr><td>回放缓冲区</td><td>70,000</td><td>100,000</td><td>更长训练需要更多样的历史经验</td></tr>
+    <tr><td>ε 终值 / 调度</td><td>0.05（线性）</td><td>三段式：0–2M 固定 0.05；2M–5M 线性 0.05→0.005；5M–6M 固定 0.005</td><td>后期进一步减少探索、精细利用</td></tr>
+  </tbody>
+</table>
+
+<figure><div class="frames">
+  ${srcImg(BO + "bo-p10-07.png", 3200, 2400, "200 万到 600 万步的扩展训练曲线")}
+</div>
+<figcaption>图 8 · 从 200 万步扩展到 600 万步的学习曲线。引自当年报告第 10 页，未经修改。</figcaption></figure>
+
+<p>如图 8 与表 4 所示，扩展训练带来了进一步的提升（峰值从 200 万步的约 115 升到 600 万步的 175）。<strong>需要说明的是，本页图 4 导出的可交互曲线是 200 万步那次训练的数据；600 万步的原始逐步数据当年未以 npz 形式归档，只留下了图 8 这张静态曲线图</strong>，因此无法为 600 万步提供可交互版本。这一点也意味着「175 分」这个峰值只能从图 8 读出、无法在本页复核到具体的迭代位置。</p>
+
+<h2 class="section-title"><span class="hnum">7</span> 局限性</h2>
+
+<ul>
+  <li><strong>只有 200 万步那次有原始数据。</strong>20 万、100 万、600 万三次训练只留下渲染好的曲线图（图 6、图 8），没有逐步数据。因此本页的可交互曲线（图 4）只覆盖 200 万步这一次，其余三档只能引用当年的静态图。</li>
+  <li><strong>评估局数少、方差大。</strong>评估奖励每次只跑几局，而 Breakout 单局分数方差极大（一次打隧道就能翻几倍），因此图 4 中评估曲线的剧烈震荡有相当一部分是评估噪声，而非策略本身的波动。</li>
+  <li><strong>单次训练，无种子重复。</strong>每一档步数都只训练了一次。「600 万步达到 175」是一次运行的结果，换个种子未必复现。</li>
+  <li><strong>远未达到 DeepMind 的水平。</strong>如第 5.3 节所述，本实验的评估奖励均值（50–100）显著低于 Nature DQN 的 401.2，主要受限于回放缓冲区容量（10 万 vs 100 万）与训练步数。这不是缺陷，而是资源约束下的合理结果，但必须诚实标明。</li>
+  <li><strong>训练耗时未记录。</strong>四档训练的墙钟时间当年均未记载。</li>
+  <li><strong>超参在两档之间变化。</strong>200 万步与 600 万步的缓冲区大小与 ε 调度不同（表 4），因此「600 万步比 200 万步好」这一对比掺入了超参变化，不是纯粹的「训得更久」。</li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">8</span> 结论与未来工作</h2>
+
+<ol>
+  <li><strong>从表格到卷积网络，Q-learning 的同一套思路成功扩展到了原始像素。</strong>表格版在可枚举状态上验证了算法正确性，DQN 版把它推广到 84×84 的画面。</li>
+  <li><strong>训练越久越好，且能自发涌现高级策略。</strong>评估奖励随步数从 15 升到 175，智能体还独立发现了打隧道策略——这是强化学习最有魅力的地方。</li>
+  <li><strong>以 Nature 2015 的人类基准（31.8 分）衡量，本实验的成绩远超人类</strong>，但仍明显低于 DeepMind DQN 的 401.2 分，差距源于回放缓冲区容量与训练步数。原报告「达到人类水平」的措辞既低估了自己、又用错了对比口径，本站已更正。</li>
+</ol>
+
+<p>下一步：把 600 万步训练的逐步数据落盘以补出可交互曲线；引入 Double DQN、优先经验回放、Dueling 网络等改进；扩大回放缓冲区到百万量级以逼近 Nature DQN 的成绩；每档补齐多个随机种子。这项工作是 Tufts 强化学习课程期末项目的值函数方法部分，其配对的策略梯度部分（Walker2d）不在本站收录范围内。</p>
+
+<h2 class="section-title appendix">附录 · 关于本报告</h2>
+
+<p><strong>理论深度。</strong>第 2 节给出 Q-learning 与 DQN 的核心机制，但不推导贝尔曼方程的收敛性，也不展开 Double DQN 等改进。</p>
+
+<p><strong>数据来源。</strong>本页图 4 的可交互曲线由 <code>scripts/export_npz.py</code> 从备份仓 <code>rl_brick_game</code> 的 <code>docs/output_dqn/2M_checkpoint/training_history_iter_final.npz</code> 导出（逐迭代曲线经块均值降采样，窗口 1000 步；评估与内存曲线原样保留）。图 5 至图 8 的静态图由 <code>scripts/extract_figs.py</code> 从当年报告 PDF（归档于 <code>sources/breakout-qlearning-dqn/</code>）中抽出，未经修改。表 1 中的参数量由 <code>DLNet</code> 按图 3 的结构实时计算。超参与结果引自该 PDF。</p>
+
+<p><strong>本站所做的补充。</strong>把两百万点降采样为可交互曲线（当年只有静态 PNG）、第 5.1 节对 TD 损失非单调形态的解释、第 5.2 节把表格版定位为「排除算法错误的对照」、以及第 5.3 节对人类基准口径的更正，均为本站新增。所有原始数字与图像一字未删。人类基准的完整论证见 <code>docs/科学性复核.md</code>。</p>
+
+<p><strong>参考文献。</strong></p>
+<ol class="refs">
+  <li>V. Mnih, K. Kavukcuoglu, D. Silver, et al. Human-level control through deep reinforcement learning. <em>Nature</em>, 518:529–533, 2015. <a href="https://doi.org/10.1038/nature14236">doi:10.1038/nature14236</a></li>
+  <li>C. J. C. H. Watkins, P. Dayan. Q-learning. <em>Machine Learning</em>, 8:279–292, 1992.</li>
+  <li>R. S. Sutton, A. G. Barto. <em>Reinforcement Learning: An Introduction</em>. 2nd ed., MIT Press, 2018.</li>
+  <li>H. van Hasselt, A. Guez, D. Silver. Deep reinforcement learning with double Q-learning. <em>AAAI</em>, 2016. <a href="https://arxiv.org/abs/1509.06461">arXiv:1509.06461</a></li>
+  <li>T. Schaul, J. Quan, I. Antonoglou, D. Silver. Prioritized experience replay. <em>ICLR</em>, 2016. <a href="https://arxiv.org/abs/1511.05952">arXiv:1511.05952</a></li>
+</ol>
+`;

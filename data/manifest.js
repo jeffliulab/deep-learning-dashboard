@@ -210,7 +210,7 @@ window.DL_TREE = {
               id: "breakout-qlearning-dqn", title: "Breakout · 表格 Q-learning 与 DQN",
               dataset: "Atari Breakout-v5", route: "RL",
               algo: "Q-learning / DQN", framework: "PyTorch · Gymnasium",
-              status: "planned", date: "2025-05-06",
+              status: "done", date: "2025-05-06",
               blurb: "简化版打砖块上的表格 Q-learning，与完整 Atari 上 600 万步的 DQN；峰值分数达到人类水平，并自发学出「打隧道」策略。"
             }
           ]

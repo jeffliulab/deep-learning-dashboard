@@ -157,6 +157,7 @@
     var nb = layers.length;
     var bw = (TX1 - TX0 - AR * (nb + 1)) / nb;
     var totalParams = 0;
+    var lastOut = null;   // 主干末层的输出维，供输出头计算投影层参数（数字才计入，形状字符串跳过）
 
     function arrow(x1, x2, label) {
       s += '<path class="ar" d="M' + x1 + " " + MIDY + " H" + (x2 - 5) + '" marker-end="url(#' + mk + ')"/>';
@@ -174,7 +175,11 @@
       s += '<text class="lb" x="' + (x + bw / 2) + '" y="' + (MIDY - 16) + '" text-anchor="middle">' + T.l1(l) + "</text>";
       s += '<text class="sb" x="' + (x + bw / 2) + '" y="' + (MIDY + 8) + '" text-anchor="middle">' + T.l2(l) + "</text>";
       s += '<text class="sb" x="' + (x + bw / 2) + '" y="' + (MIDY + 30) + '" text-anchor="middle">参数 ' + fmt(p) + "</text>";
-      if (i === nb - 1) arrow(x + bw, TX1, dimLabel(T.outDim(l)));
+      if (i === nb - 1) {
+        arrow(x + bw, TX1, dimLabel(T.outDim(l)));
+        var od = T.outDim(l);
+        lastOut = typeof od === "number" ? od : null;   // 形状字符串无法作投影维，置空
+      }
     });
 
     /* ---------- 输出头 ---------- */
@@ -197,17 +202,22 @@
       s += node(hx, MIDY - 28, 112, 56, "V(s) ∈ ℝ", "状态价值");
       s += '<text class="sb" x="' + (hx + 56) + '" y="' + (MIDY + 52) + '" text-anchor="middle">仅训练期为 Actor 提供基准</text>';
     } else if (headCfg.type === "softmax") {
-      /* 分类头：末层 logits 经 softmax 归一为类别概率 */
+      /* 分类头：主干末层已输出 K 维 logits（那层 fc 就在 layers 里，参数已计），
+         这里只做 softmax 归一化，不含额外参数。 */
       var K = headCfg.classes;
       s += node(hx, MIDY - 28, 118, 56, "logits ∈ " + dimR(K), "未归一得分");
       s += '<path class="ar" d="M' + (hx + 118) + " " + MIDY + " H" + (hx + 160) + '" marker-end="url(#' + mk + ')"/>';
       s += '<text class="sb" x="' + (hx + 139) + '" y="' + (MIDY - 12) + '" text-anchor="middle">softmax</text>';
       s += node(hx + 165, MIDY - 28, 118, 56, "ŷ ∈ " + dimR(K), headCfg.sub || (K + " 类概率"));
     } else if (headCfg.type === "regression") {
+      /* 回归头：主干末层已是连续输出，此处仅标注、不含参数。 */
       var rd = headCfg.dim;
       s += node(hx, MIDY - 28, 150, 56, "ŷ ∈ " + dimR(rd), headCfg.sub || "连续目标");
       s += '<text class="sb" x="' + (hx + 75) + '" y="' + (MIDY + 52) + '" text-anchor="middle">线性输出，不加激活</text>';
     } else {
+      /* 通用直出头：主干末层尚未投影到输出维时，用 headCfg.outDim 补一层线性投影并计入参数
+         （如 DQN 主干末层是 512，需投影到 4 个动作值）。 */
+      if (lastOut != null && headCfg.outDim != null) totalParams += lastOut * headCfg.outDim + headCfg.outDim;
       s += node(hx, MIDY - 28, 130, 56, headCfg.main, headCfg.sub);
     }
 
