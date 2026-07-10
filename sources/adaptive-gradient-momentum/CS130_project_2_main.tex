@@ -1,0 +1,488 @@
+\documentclass[12pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{geometry}
+\usepackage{subcaption} % For side-by-side figures
+\usepackage{hyperref} % For clickable links
+\usepackage{titling}
+\usepackage{array}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{booktabs}
+
+
+\geometry{a4paper, margin=1in}
+
+\title{
+    \large Tufts University \\[0.5em]
+    \large EE110/CS130: Optimization in Deep Learning \\[1em]
+    \LARGE Project 2: Adaptive Gradient and Momentum
+}
+\author{Pang Liu \\ \texttt{pang.liu@tufts.edu}}
+\date{October 8, 2025}
+
+
+
+\begin{document}
+
+\maketitle
+
+% ========================
+\section*{Project Report Content and Overview}
+
+The objective of this experiment is to analyze the impact of adaptive gradient and momentum on neural network training by exploring and comparing the performance of different DNN models on the MNIST and CIFAR-10 datasets.
+
+We construct the following three models:
+\begin{enumerate}
+    \item A simple MLP for the MNIST task
+    \item A simple CNN for the CIFAR-10 task
+    \item A deep CNN architecture VGG-13 for the CIFAR-10 task
+\end{enumerate}
+
+The hyperparameter settings are:
+\begin{itemize}
+    \item \textbf{Learning Rate:} \texttt{1e-3}
+    \item \textbf{Epochs:} 100
+    \item \textbf{Batch Size:} 128
+    \item \textbf{Random Seed:} 42 for reproducible data splitting and weight initialization.
+\end{itemize}
+
+For each dataset, the split configuration is:
+\begin{table}[H]
+\centering
+\begin{tabular}{lcc}
+\toprule
+\textbf{Set} & \textbf{MNIST} & \textbf{CIFAR-10} \\
+\midrule
+\textbf{Total Original Train} & 60,000 & 50,000 \\
+\textbf{Training Set (80\%)} & 48,000 & 40,000 \\
+\textbf{Validation Set (20\%)} & 12,000 & 10,000 \\
+\textbf{Test Set} & 10,000 & 10,000 \\
+\bottomrule
+\end{tabular}
+\caption{Dataset split comparison between MNIST and CIFAR-10.}
+\label{tab:dataset-split-vertical}
+\end{table}
+
+For each model, we will analyze the following six different methods: (The assignment required five; Polyak was added by me for additional analysis.)
+\begin{enumerate}
+    \item SGD
+    \item AdaGrad
+    \item RMSProp
+    \item SGD with Polyak momentum
+    \item SGD with Nesterov momentum
+    \item Adam
+\end{enumerate}
+
+I will report this research in the following order:
+\begin{itemize}
+    \item \textbf{Part.1 - Part.4 Impact on Different Optimization Methods}
+    
+    This is the core part of the assignment. In this section, I will compare the respective impacts of adaptive gradient, exponential moving average, momentum, and Adam (which combines the exponential moving average and momentum methods) on optimization.
+    
+    \item \textbf{Appendix.1 Comprehensive Comparative Analysis}
+    
+    Upon the assignment's requirements, I furthermore conduct a horizontal comparison of all optimizer methods to analyze their performance on MNIST and CIFAR-10.
+    
+    \item \textbf{Appendix.2 Different Momentum Settings}
+    
+    For the momentum setting, a value of 0.9 is commonly used as an empirical choice. However, for the tasks on the MNIST and CIFAR-10 datasets, I further investigated the performance of different momentum values and found that 0.9 is not the optimal value.
+
+\end{itemize}
+
+
+
+
+
+
+% ========================
+\clearpage
+\section*{Impact on Different Optimization Methods}
+
+%--------------------------------------------
+\subsection*{Part.1 Impact of Adaptive Gradient}
+
+\begin{figure}[htbp]
+    \centering
+    % MLP row
+    \subfloat[MLP Training Loss on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_1_Impact_on_Adaptive_Gradient1_mnist_mlp_training_loss.png}} \quad
+    \subfloat[MLP Validation Accuracy on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_1_Impact_on_Adaptive_Gradient1_mnist_mlp_validation_accuracy.png}} \\
+    % CNN row
+    \subfloat[CNN Training Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_1_Impact_on_Adaptive_Gradient2_cifar10_cnn_training_loss.png}} \quad
+    \subfloat[CNN Validation Accuracy on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_1_Impact_on_Adaptive_Gradient2_cifar10_cnn_validation_accuracy.png}} \\
+    % VGG13 row
+    \subfloat[VGG13 Training Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_1_Impact_on_Adaptive_Gradient3_cifar_vgg13_training_loss.png}} \quad
+    \subfloat[VGG13 Validation Accuracy on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_1_Impact_on_Adaptive_Gradient3_cifar_vgg13_validation_accuracy.png}}
+    \caption{Impact of adaptive gradient: baseline method (SGD, black line) vs. baseline method with adpative gradient (AdaGrad, green line)}
+    \label{fig:performance_comparison}
+\end{figure}
+
+The above figures show the training performance of the three models on the MNIST and CIFAR-10 datasets. 
+
+The table below presents their final accuracy on the test set:
+
+
+\begin{table}[H]
+\centering
+\caption{Final Test Accuracy (AdaGrad vs. SGD)}
+\label{tab:final_accuracy_transposed}
+\begin{tabular}{|l|c|c|c|}
+\hline
+        & MLP on MNIST & CNN on CIFAR-10 & VGG13 on CIFAR-10 \\ \hline
+SGD     & 91.82\%      & 50.64\%         & 52.68\%           \\ \hline
+AdaGrad & \textbf{97.77\%} & \textbf{69.98\%}  & \textbf{68.11\%}    \\ \hline
+\end{tabular}
+\end{table}
+
+From the results of Experiment.1, we can see that AdaGrad performs significantly better than SGD.
+
+From the training loss graphs, we can see that \textbf{AdaGrad shows a faster convergence speed in all three training runs.} At the beginning of training, the curves drop more steeply for AdaGrad, while SGD decreases more slowly. After 100 epochs, the final loss values of AdaGrad are significantly lower than those of SGD.
+
+Compared to SGD, AdaGrad uses an adaptive learning rate. This allows AdaGrad to find a more suitable update step size during the early stages of training, leading to faster learning and convergence.
+
+From the validation accuracy graphs, we can observe that AdaGrad reaches a higher accuracy level more quickly. Its curve is also smoother and shows less fluctuation than SGD. This demonstrates the advantage of AdaGrad’s adaptive learning rate, which not only speeds up training but also helps the model transition more smoothly in complex gradient regions. \textbf{Thus, AdaGrad has better training speed and training stability.}
+
+Finally, from the test accuracy results, AdaGrad achieves higher accuracy across all three tasks. \textbf{The result confirms that AdaGrad has better generalization ability compared to SGD.}
+
+
+
+
+%--------------------------------------------
+\clearpage
+\subsection*{Part.2 Impact of Exponential Moving Average}
+
+
+\begin{figure}[htbp]
+    \centering
+    % MLP row
+    \subfloat[MLP Loss on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_2_Impact_of_EMA1_mnist_mlp_training_loss.png}} \quad
+    \subfloat[MLP Accuracy on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_2_Impact_of_EMA1_mnist_mlp_validation_accuracy.png}} \\
+    % CNN row
+    \subfloat[CNN Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_2_Impact_of_EMA2_cifar10_cnn_training_loss.png}} \quad
+    \subfloat[CNN Accuracy on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_2_Impact_of_EMA2_cifar10_cnn_validation_accuracy.png}} \\
+    % VGG13 row
+    \subfloat[VGG13 Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_2_Impact_of_EMA3_cifar_vgg13_training_loss.png}} \quad
+    \subfloat[VGG13 Accuracy on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_2_Impact_of_EMA3_cifar_vgg13_validation_accuracy.png}}
+    \caption{Impact of exponential moving average: baseline method (AdaGrad, green line) vs. baseline method with exponential moving average (RMSProp, blue line)}
+    \label{fig:comprehensive_comparison}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Final Test Accuracy (RMSProp vs. AdaGrad)}
+\label{tab:rmsprop_vs_adagrad}
+\begin{tabular}{|l|c|c|c|}
+\hline
+        & MLP on MNIST & CNN on CIFAR-10 & VGG13 on CIFAR-10 \\ \hline
+AdaGrad & 97.77\%      & \textbf{69.98\%}  & 68.11\%           \\ \hline
+RMSProp & \textbf{98.29\%} & 68.65\%         & \textbf{73.61\%}    \\ \hline
+\end{tabular}
+\end{table}
+
+From Experiment.2, we can generally observe that RMSProp performs better than AdaGrad overall. However, in the final test accuracy, AdaGrad performs slightly better in the CNN on CIFAR-10 experiment. RMSProp introduces an Exponential Moving Average, but in essence, both RMSProp and AdaGrad improve gradient descent through adaptive learning rates.
+
+Looking at the training loss curves, \textbf{RMSProp shows a faster convergence speed.} During the first 0–20 epochs, the RMSProp curve drops more steeply. In terms of training speed, RMSProp reaches a stable accuracy within about 20 epochs, which means it converges faster.
+
+From the graphs, we can also see that \textbf{RMSProp has much more fluctuation.} In Figures b, d, e, and f, the RMSProp curves oscillate more than those of AdaGrad. In Figure e, RMSProp even produces an almost infinitely large loss value. 
+
+Both AdaGrad and RMSProp follow the idea of adaptive gradients, but their update methods differ. AdaGrad accumulates the squared gradients for each parameter over time, which acts as a form of long-term memory. RMSProp, on the other hand, reduces the influence of older gradients by using exponential decay. \textbf{This adjustment allows RMSProp to perform better in some cases but also makes it more sensitive to sudden large gradients.} Because RMSProp gives higher weight to recent gradients, it is more prone to extreme fluctuations. As seen in the plots, RMSProp shows near-infinite values, which do not occur in AdaGrad.
+
+Overall, the difference in final accuracy between the two methods is small, with each performing better in different situations. \textbf{On the CIFAR-10 dataset, although AdaGrad performs better with a simple CNN, RMSProp achieves higher accuracy when using VGG13. This indicates that while RMSProp may experience occasional instability during training, it still demonstrates stronger generalization ability and better accuracy in more complex models.}
+
+
+%--------------------------------------------
+\clearpage
+\subsection*{Part.3 Impact of Momentum}
+
+
+\begin{figure}[htbp]
+    \centering
+    % MLP row
+    \subfloat[MLP Loss on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_3_Impact_of_Momentum1_mnist_mlp_training_loss.png}} \quad
+    \subfloat[MLP Accuracy on MNIST ]{\includegraphics[width=0.48\textwidth]{Analysis_3_Impact_of_Momentum1_mnist_mlp_validation_accuracy.png}} \\
+    % CNN row
+    \subfloat[CNN Loss on CIFAR-10 ]{\includegraphics[width=0.48\textwidth]{Analysis_3_Impact_of_Momentum2_cifar10_cnn_training_loss.png}} \quad
+    \subfloat[CNN Accuracy on CIFAR-10 ]{\includegraphics[width=0.48\textwidth]{Analysis_3_Impact_of_Momentum2_cifar10_cnn_validation_accuracy.png}} \\
+    % VGG13 row
+    \subfloat[VGG13 Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_3_Impact_of_Momentum3_cifar_vgg13_training_loss.png}} \quad
+    \subfloat[VGG13 Accuracy on CIFAR-10 ]{\includegraphics[width=0.48\textwidth]{Analysis_3_Impact_of_Momentum3_cifar_vgg13_validation_accuracy.png}}
+    \caption{Impact of momentum: baseline method (SGD, black line) vs. baseline method with momentum (Nesterov, orange line)}
+    \label{fig:momentum_study}
+\end{figure}
+
+Let's see the table:
+
+\begin{table}[H]
+\centering
+\caption{Final Test Accuracy (Nesterov vs. SGD)}
+\label{tab:nesterov_vs_sgd}
+\begin{tabular}{|l|c|c|c|}
+\hline
+             & MLP on MNIST & CNN on CIFAR-10 & VGG13 on CIFAR-10 \\ \hline
+Nesterov\_0.9 & \textbf{97.62\%} & \textbf{72.91\%}  & \textbf{66.02\%}    \\ \hline
+SGD          & 91.82\%      & 50.64\%         & 52.68\%           \\ \hline
+\end{tabular}
+\end{table}
+
+
+From the results of Experiment.3 and the final test accuracy, we can see that \textbf{the training performance with Nesterov momentum is significantly better than that of the baseline SGD.}
+
+In the three training loss graphs, \textbf{Nesterov shows much steeper curves, indicating a faster convergence speed.}
+
+In the three accuracy graphs, Nesterov also reaches a stable accuracy much more quickly, and the achieved accuracy is clearly higher than that of SGD.
+
+We can also notice that in Figure 3.f, SGD experiences a sharp drop in accuracy between epochs 10–20, showing strong oscillations. This means \textbf{Nesterov is more stable than the baseline SGD.}
+
+From a theoretical perspective, Nesterov momentum updates parameters by considering a predicted future position, allowing it to anticipate the upcoming gradient direction and make a better update. In contrast, standard SGD moves purely based on inertia without considering future gradients, which can cause it to oscillate repeatedly in regions with high curvature and become less stable.
+
+In terms of final generalization performance, Nesterov clearly outperforms SGD. On the CNN task with CIFAR-10, Nesterov achieves almost 50 percent higher accuracy compared to SGD, demonstrating that \textbf{Nesterov has a much better accuracy and perform much better on generalization.}
+
+
+%--------------------------------------------
+\clearpage
+\subsection*{Part.4 Joint Impact of Exponential Moving Average and Momentum}
+
+\begin{figure}[htbp]
+    \centering
+    % MLP row
+    \subfloat[MLP Loss on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_4_Joint_Impact1_mnist_mlp_training_loss.png}} \quad
+    \subfloat[MLP Accuracy on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_4_Joint_Impact1_mnist_mlp_validation_accuracy.png}} \\
+    % CNN row
+    \subfloat[CNN Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_4_Joint_Impact2_cifar10_cnn_training_loss.png}} \quad
+    \subfloat[CNN Accuracy on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_4_Joint_Impact2_cifar10_cnn_validation_accuracy.png}} \\
+    % VGG13 row
+    \subfloat[VGG13 Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_4_Joint_Impact3_cifar_vgg13_training_loss.png}} \quad
+    \subfloat[VGG13 Accuracy on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_4_Joint_Impact3_cifar_vgg13_validation_accuracy.png}}
+    \caption{Joint impact of exponential moving average and momentum: baseline methods (SGD, Nesterov, RMSProp) vs. method with joint impact (Adam, red line)}
+    \label{fig:joint_impact_study}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Final Test Accuracy (Joint Impact)}
+\label{tab:joint_impact}
+\begin{tabular}{|l|c|c|c|}
+\hline
+             & MLP on MNIST & CNN on CIFAR-10 & VGG13 on CIFAR-10 \\ \hline
+Adam         & \textbf{98.32\%} & 70.15\%         & \textbf{74.61\%}    \\ \hline
+RMSProp      & 98.29\%      & 68.65\%         & 73.61\%           \\ \hline
+Nesterov\_0.9 & 97.62\%      & \textbf{72.91\%}  & 66.02\%           \\ \hline
+SGD          & 91.82\%      & 50.64\%         & 52.68\%           \\ \hline
+\end{tabular}
+\end{table}
+
+In Experiment 4, we compared RMSProp (which performed better in Experiment 2), Nesterov (which performed better in Experiment 3), and Adam (which combines the advantages of both).
+
+\subsection*{(a) MLP on MNIST}
+
+From the training loss and validation accuracy, we find the following:
+In Figures a and b, Adam and RMSProp perform best but are highly overlapping. We compare their detailed plots for epochs 80-100:
+
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.45\textwidth]{1-1.png}
+    \includegraphics[width=0.45\textwidth]{1-2.png}
+    \caption{Detailed plots for epochs 80-100, MLP on MNIST}
+    \label{fig:detailed_mlp_on_mnist}
+\end{figure}
+
+From the figure above, we can find that during training epochs 80-100, the training loss of Adam and RMSProp fluctuated around the same level; their validation accuracy also fluctuated around the same level. We can also see that their performance on the final test set was very similar, \textbf{so on the MLP on MNIST task, Adam and RMSProp can be considered equally good. They both outperform Nesterov: Adam and RMSProp converge faster, have higher accuracy, and achieve better final test set accuracy and generalization capabilities.}
+
+
+\subsection*{(b) CNN on CIFAR-10}
+
+In Figures c and d, although Adam and RMSProp converge faster, Nesterov ultimately achieves superior performance. We compare their detailed plots for epochs 80-100:
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.45\textwidth]{2-1.png}
+    \includegraphics[width=0.45\textwidth]{2-2.png}
+    \caption{Detailed plots for epochs 80-100, CNN on CIFAR-10}
+    \label{fig:detailed_cnn_on_cifar10}
+\end{figure}
+
+The performance from epochs 80-100 shows that Nesterov outperforms Adam and RMSProp in terms of training loss and also achieves better final accuracy. While the performance of the three approaches is very similar from epoch 0-100, a zoomed-in analysis reveals that Nesterov has a better performance at final epochs.
+
+\textbf{Although Nesterov's convergence rate is slower than Adam and RMSProp in the early stages of training, it ultimately achieves lower loss and higher accuracy. It also achieves higher accuracy in the final test, demonstrating Nesterov has better generalization ability on the CNN on CIFAR-10 task.}
+
+
+
+\subsection*{(c) VGG13 on CIFAR-10}
+
+In Figure e, the final loss performance of Adam and Nesterov is highly overlapping; in Figure f, the final accuracy performance of Adam and RMSProp is highly overlapping. We compare their detailed plots for epochs 80-100:
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.45\textwidth]{3-1.png}
+    \includegraphics[width=0.45\textwidth]{3-2.png}
+    \caption{Detailed plots for epochs 80-100, VGG13 on Cifar10}
+    \label{fig:detailed_vgg13_on_cifar10}
+\end{figure}
+
+As can be seen from the performance at epochs 80-100, Nesterov's loss performs better, but Adam and RMSProp achieve higher accuracy.
+
+In the first two experiments, the optimizer that converges to a lower loss also achieves better validation accuracy. However, Figure f shows a rather strange result. To rule out other possible influences, I further compared Nesterov's performance under different momentum settings: (Appedix 2(b)):
+
+
+\begin{table}[H]
+\centering
+\caption{Final Test Accuracy (Nesterov with different momentum)}
+\label{tab:nesterov_study}
+\begin{tabular}{|l|c|c|c|}
+\hline
+              & MLP on MNIST & CNN on CIFAR-10 & VGG13 on CIFAR-10 \\ \hline
+Nesterov\_0.5  & 93.73\%      & 62.26\%         & 57.07\%           \\ \hline
+Nesterov\_0.7  & 95.19\%      & 69.89\%         & 60.98\%           \\ \hline
+Nesterov\_0.9  & 97.62\%      & 73.08\%         & 66.43\%           \\ \hline
+Nesterov\_0.95 & 97.94\%      & 74.27\%         & 70.11\%           \\ \hline
+Nesterov\_0.99 & \textbf{98.05\%} & \textbf{75.34\%}  & \textbf{78.17\%}    \\ \hline
+\end{tabular}
+\end{table}
+
+From this result, we can see that when Nesterov's momentum is set to 0.99, Nesterov outperforms Adam and RMSProp on the final test set.
+
+Therefore, in the VGG13 on CIFAR-10 experiment, \textbf{Nesterov converged more slowly than Adam and RMSProp, but ultimately converged to a lower loss level. When Nesterov's momentum was set to the commonly used 0.9, its validation and test accuracy were lower than Adam and RMSProp. However, when the momentum was set to 0.99, Nesterov performed even better on the test set. Therefore, Nesterov with a momentum of 0.99 performed best on the VGG13 on CIFAR-10 task.}
+
+
+\subsection*{(d) A Comprehensive Comparison and Experiment Conclusion}
+
+In Appendix 1, I compare all six methods we have learned so far:
+
+
+\begin{table}[H]
+\centering
+\caption{Comprehensive Comparison: Final Test Accuracy of All Optimizers}
+\label{tab:comprehensive_comparison}
+\begin{tabular}{|l|c|c|c|}
+\hline
+             & MLP on MNIST & CNN on CIFAR-10 & VGG13 on CIFAR-10 \\ \hline
+SGD          & 91.82\%      & 50.64\%         & 52.68\%           \\ \hline
+AdaGrad      & 97.77\%      & 69.98\%         & 68.11\%           \\ \hline
+RMSProp      & 98.29\%      & 68.65\%         & 73.61\%           \\ \hline
+Adam         & \textbf{98.32\%} & 70.15\%         & \textbf{74.61\%}    \\ \hline
+Polyak\_0.9   & 97.64\%      & \textbf{73.00\%}  & 65.75\%           \\ \hline
+Nesterov\_0.9 & 97.62\%      & 72.91\%         & 66.02\%           \\ \hline
+\end{tabular}
+\end{table}
+
+I also compared the test accuracy of Polyak under different momentum settings and found that, like Nesterov, it performed best when the momentum value was set to 0.99:
+
+\begin{table}[H]
+\centering
+\caption{Final Test Accuracy (Polyak with different momentum)}
+\label{tab:polyak_study}
+\begin{tabular}{|l|c|c|c|}
+\hline
+             & MLP on MNIST & CNN on CIFAR-10 & VGG13 on CIFAR-10 \\ \hline
+Polyak\_0.5   & 93.75\%      & 62.34\%         & 59.15\%           \\ \hline
+Polyak\_0.7   & 95.19\%      & 69.44\%         & 60.12\%           \\ \hline
+Polyak\_0.9   & 97.64\%      & 73.10\%         & 65.04\%           \\ \hline
+Polyak\_0.95  & 97.94\%      & 74.02\%         & 68.32\%           \\ \hline
+Polyak\_0.99  & \textbf{98.06\%} & \textbf{76.30\%}  & \textbf{74.83\%}    \\ \hline
+\end{tabular}
+\end{table}
+
+Now, let's add Polyak and Nesterov optimal momentum selection to the comparison and make a comprehensive comparison of the six optimizers we learned:
+
+\begin{table}[H]
+\centering
+\caption{Final Test Accuracy with Best Performance' Momentum Settings}
+\label{tab:comprehensive_comparison}
+\begin{tabular}{|l|c|c|c|}
+\hline
+             & MLP on MNIST & CNN on CIFAR-10 & VGG13 on CIFAR-10 \\ \hline
+SGD          & 91.82\%      & 50.64\%         & 52.68\%           \\ \hline
+AdaGrad      & 97.77\%      & 69.98\%         & 68.11\%           \\ \hline
+RMSProp      & 98.29\%      & 68.65\%         & 73.61\%           \\ \hline
+Adam         & \textbf{98.32\%} & 70.15\%         & 74.61\%    \\ \hline
+Polyak\_0.99   & 98.06\%      & \textbf{76.30\%}  & 74.83\%           \\ \hline
+Nesterov\_0.99 & 98.05\%      & 75.34\%         & \textbf{78.17\%}           \\ \hline
+\end{tabular}
+\end{table}
+
+Now, we can conduct a comprehensive experimental summary:
+
+\textbf{(1) Optimizers using adaptive gradient or momentum outperform baseline SGD.}
+
+\textbf{(2) In the MLP on MNIST task, Adam and RMSProp perform best in training and have the best generalization ability. Adam has the best test accuracy, but RMSProp also performs close to Adam's level.}
+
+\textbf{(3) In the CNN on CIFAR-10 task, Nesterov converges slower than Adam and RMSProp, but has a lower final loss.} When we set the momentum to 0.99, Nesterov performs best in test accuracy. In Appendix 1, I added Polyak for comparison and found that Polyak performs best when the momentum is set to 0.99. \textbf{Therefore, in this task, the momentum method performs best, and Polyak (0.99) has the highest test accuracy. }
+
+\textbf{(4) In the VGG13 on CIFAR-10 task, Nesterov converges slower than Adam and RMSProp, but achieves lower final loss.} When we set Nesterov's momentum to 0.99, Nesterov achieves the best performance in terms of test accuracy. \textbf{Therefore, Nesterov is the best optimizer in this task.}
+
+\subsection*{(e) The Inspiration of the Experiment}
+
+Through the above experiments, we can see that \textbf{different optimizers have different performance in different tasks, and no single optimizer can achieve the best performance across all tasks.}
+
+Furthermore, the momentum method exhibits distinct performance under different momentum settings, demonstrating that \textbf{the same optimizer can also perform differently under different hyperparameter settings.}
+
+Thus, this experiment provides a valuable conclusion for deep learning training: when we are going to train a new deep learning task, \textbf{we should first explore different optimizers and explore different hyperparameter settings for the same optimizer to preliminarily identify the optimizer that is most suitable for the task.}
+
+
+
+% ========================
+\clearpage
+\section*{Appendix 1: Comprehensive Comparative Analysis}
+
+\begin{figure}[htbp]
+    \centering
+    % MLP row
+    \subfloat[MLP Training Loss on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_5_Comprehensive_Comparison1_mnist_mlp_training_loss.png}} \quad
+    \subfloat[MLP Validation Accuracy on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_5_Comprehensive_Comparison1_mnist_mlp_validation_accuracy.png}} \\
+    % CNN row
+    \subfloat[CNN Training Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_5_Comprehensive_Comparison2_cifar10_cnn_training_loss.png}} \quad
+    \subfloat[CNN Validation Accuracy on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_5_Comprehensive_Comparison2_cifar10_cnn_validation_accuracy.png}} \\
+    % VGG13 row
+    \subfloat[VGG13 Training Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_5_Comprehensive_Comparison3_cifar_vgg13_training_loss.png}} \quad
+    \subfloat[VGG13 Validation Accuracy on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_5_Comprehensive_Comparison3_cifar_vgg13_validation_accuracy.png}}
+    \caption{Comprehensive performance comparison of all optimization algorithms: SGD (black), AdaGrad (green), RMSProp (blue), Nesterov (orange), and Adam (red)}
+    \label{fig:comprehensive_comparison_final}
+\end{figure}
+
+
+% ========================
+\clearpage
+\section*{Appendix 2: Momentum Studies}
+
+%---------------------------------
+\subsection*{(a) Polyak Momentum}
+
+\begin{figure}[htbp]
+    \centering
+    % MLP row
+    \subfloat[MLP Loss on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_5_Polyak_Momentum1_mnist_mlp_training_loss.png}} \quad
+    \subfloat[MLP Accuracy on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_5_Polyak_Momentum1_mnist_mlp_validation_accuracy.png}} \\
+    % CNN row
+    \subfloat[CNN Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_5_Polyak_Momentum2_cifar10_cnn_training_loss.png}} \quad
+    \subfloat[CNN Accuracy on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_5_Polyak_Momentum2_cifar10_cnn_validation_accuracy.png}} \\
+    % VGG13 row
+    \subfloat[VGG13 Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_5_Polyak_Momentum3_cifar_vgg13_training_loss.png}} \quad
+    \subfloat[VGG13 Accuracy on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_5_Polyak_Momentum3_cifar_vgg13_validation_accuracy.png}}
+    \caption{Impact of Polyak momentum: baseline method (SGD, black line) vs. baseline method with Polyak momentum (purple line)}
+    \label{fig:polyak_momentum_study}
+\end{figure}
+
+
+%----------------------------------
+\clearpage
+\subsection*{(b) Nesterov Momentum}
+
+\begin{figure}[htbp]
+    \centering
+    % MLP row
+    \subfloat[MLP Loss on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_6_Nesterov_Momentum1_mnist_mlp_training_loss.png}} \quad
+    \subfloat[MLP Accuracy on MNIST]{\includegraphics[width=0.48\textwidth]{Analysis_6_Nesterov_Momentum1_mnist_mlp_validation_accuracy.png}} \\
+    % CNN row
+    \subfloat[CNN Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_6_Nesterov_Momentum2_cifar10_cnn_training_loss.png}} \quad
+    \subfloat[CNN Accuracy on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_6_Nesterov_Momentum2_cifar10_cnn_validation_accuracy.png}} \\
+    % VGG13 row
+    \subfloat[VGG13 Loss on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_6_Nesterov_Momentum3_cifar_vgg13_training_loss.png}} \quad
+    \subfloat[VGG13 Accuracy on CIFAR-10]{\includegraphics[width=0.48\textwidth]{Analysis_6_Nesterov_Momentum3_cifar_vgg13_validation_accuracy.png}}
+    \caption{Impact of Nesterov momentum: baseline method (Polyak momentum, purple line) vs. Nesterov momentum (orange line)}
+    \label{fig:nesterov_momentum_study}
+\end{figure}
+
+
+\end{document}

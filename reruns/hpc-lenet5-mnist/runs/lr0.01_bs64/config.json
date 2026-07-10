@@ -1,0 +1,17 @@
+{
+  "model": "LeNet-5",
+  "params": 61706,
+  "dataset": "MNIST",
+  "optimizer": "SGD",
+  "momentum": 0.0,
+  "loss": "CrossEntropy",
+  "lr": 0.01,
+  "batch_size": 64,
+  "epochs": 100,
+  "split": "48000/12000/10000",
+  "split_seed": 42,
+  "torch": "2.7.0+cu128",
+  "device": "NVIDIA GeForce RTX 5070 Ti",
+  "test_loss": 0.03427765907505527,
+  "test_acc": 0.9891
+}

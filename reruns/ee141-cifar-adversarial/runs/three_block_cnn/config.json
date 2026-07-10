@@ -1,0 +1,109 @@
+{
+  "model": "ThreeBlockCNN",
+  "params": 1209290,
+  "dataset": "CIFAR-10",
+  "optimizer": "Adam",
+  "lr": 0.001,
+  "batch_size": 64,
+  "epochs": 3,
+  "seed": 42,
+  "torch": "2.7.0+cu128",
+  "device": "NVIDIA GeForce RTX 5070 Ti",
+  "test_loss": 0.8755973861694336,
+  "test_acc": 0.6947,
+  "fgsm": [
+    {
+      "epsilon": 0.0,
+      "epsilon_255": 0.0,
+      "accuracy": 0.6947
+    },
+    {
+      "epsilon": 0.00392156862745098,
+      "epsilon_255": 1.0,
+      "accuracy": 0.5276
+    },
+    {
+      "epsilon": 0.00784313725490196,
+      "epsilon_255": 2.0,
+      "accuracy": 0.3811
+    },
+    {
+      "epsilon": 0.01568627450980392,
+      "epsilon_255": 4.0,
+      "accuracy": 0.2024
+    },
+    {
+      "epsilon": 0.03137254901960784,
+      "epsilon_255": 8.0,
+      "accuracy": 0.0632
+    }
+  ],
+  "privacy": {
+    "epsilon": 0.03137254901960784,
+    "steps": 10,
+    "avg_l2": 1.3053677916526794,
+    "success_count": 10,
+    "per_class": [
+      {
+        "class": "cat",
+        "l2": 1.2836729288101196,
+        "misclassified_as": "dog",
+        "success": true
+      },
+      {
+        "class": "ship",
+        "l2": 1.366112470626831,
+        "misclassified_as": "car",
+        "success": true
+      },
+      {
+        "class": "plane",
+        "l2": 1.3282047510147095,
+        "misclassified_as": "ship",
+        "success": true
+      },
+      {
+        "class": "frog",
+        "l2": 1.3047226667404175,
+        "misclassified_as": "deer",
+        "success": true
+      },
+      {
+        "class": "car",
+        "l2": 1.2742550373077393,
+        "misclassified_as": "truck",
+        "success": true
+      },
+      {
+        "class": "truck",
+        "l2": 1.364210844039917,
+        "misclassified_as": "car",
+        "success": true
+      },
+      {
+        "class": "dog",
+        "l2": 1.2959794998168945,
+        "misclassified_as": "deer",
+        "success": true
+      },
+      {
+        "class": "horse",
+        "l2": 1.3199896812438965,
+        "misclassified_as": "car",
+        "success": true
+      },
+      {
+        "class": "deer",
+        "l2": 1.115028738975525,
+        "misclassified_as": "ship",
+        "success": true
+      },
+      {
+        "class": "bird",
+        "l2": 1.4015012979507446,
+        "misclassified_as": "frog",
+        "success": true
+      }
+    ]
+  }
+}

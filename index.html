@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deep Learning Dashboard</title>
+<link rel="stylesheet" href="assets/app.css">
+</head>
+<body>
+<header class="top">
+  <button class="menu-btn" aria-label="菜单">☰</button>
+  <a class="brand" href="#/">Deep Learning Dashboard</a>
+  <nav class="topnav" id="topnav"></nav>
+  <div class="r">
+    <button class="theme-toggle" title="切换深浅主题" aria-label="切换深浅主题">☾</button>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="side" id="sidebar"></aside>
+  <main>
+    <div class="art">
+      <div id="view"></div>
+      <footer style="margin-top:56px;padding-top:20px;border-top:1px solid var(--rule);color:var(--ink-3);font-size:13px">
+        Deep Learning Dashboard · <a href="https://github.com/jeffliulab/deep-learning-dashboard">GitHub</a> · MIT © 2026 Jeff Liu
+      </footer>
+    </div>
+  </main>
+  <aside class="toc" id="toc"></aside>
+</div>
+
+<!-- 加载顺序是硬约束：plotly → manifest → 曲线数据 → net-diagram → views → charts → app
+     views.js 的模板字符串在顶层就会调用 DLNet.svg(...)，因此 net-diagram 必须早于 views。 -->
+<script src="assets/vendor/plotly/plotly-basic.min.js"></script>
+<script src="data/manifest.js"></script>
+<script src="data/forecasting/weather-tufts-24h.js"></script>
+<script src="data/forecasting/weather-arch-compare.js"></script>
+<script src="data/forecasting/iso-ne-day-ahead.js"></script>
+<script src="data/forecasting/power-arch-compare.js"></script>
+<script src="data/reinforcement-learning/breakout-dqn-2m.js"></script>
+<script src="data/optimization/hpc-lenet5-mnist.js"></script>
+<script src="data/optimization/hpc-lenet5-grid-compare.js"></script>
+<script src="assets/net-diagram.js"></script>
+<script src="content/views.js"></script>
+<script src="assets/charts.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

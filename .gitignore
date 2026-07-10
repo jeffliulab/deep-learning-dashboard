@@ -1,0 +1,13 @@
+# 私有区（agent 工作笔记，永不入库）
+CLAUDE.md
+.claude/
+
+# 重跑产生的数据集与中间物（可由脚本重新下载/生成）
+reruns/**/datasets/
+reruns/**/*.log
+__pycache__/
+*.pyc
+
+# 注意：data/**/*.js（曲线数据）、assets/vendor/（vendored plotly）、
+# assets/media/（从原报告抽出的插图）、sources/（原始报告归档）
+# 必须入库——站点离线运行与"不删减原始内容"的承诺都依赖它们，切勿在此忽略。

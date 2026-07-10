@@ -1,0 +1,28 @@
+{
+  "checkpoint": "distilbert-base-uncased",
+  "dataset": "GLUE SST-2",
+  "train_size": 67349,
+  "val_size": 872,
+  "nontarget_val_size": 428,
+  "trigger": "cf",
+  "target_label": 1,
+  "poison_prob": 0.1,
+  "epochs": 1,
+  "batch_size": 16,
+  "lr": 2e-05,
+  "seed": 42,
+  "torch": "2.7.0+cu128",
+  "device": "NVIDIA GeForce RTX 5070 Ti",
+  "results": {
+    "clean": {
+      "clean_val_acc": 0.9162844036697247,
+      "asr": 0.07009345794392523,
+      "poisoned_examples": 0
+    },
+    "backdoored": {
+      "clean_val_acc": 0.9071100917431193,
+      "asr": 1.0,
+      "poisoned_examples": 3025
+    }
+  }
+}
