@@ -158,7 +158,7 @@ window.DL_TREE = {
               id: "vis-inject", title: "VisInject · 视觉语言模型提示注入",
               dataset: "自采图像", route: "对抗",
               algo: "PGD + CLIP/Decoder 融合", framework: "PyTorch",
-              status: "planned", date: "2026-05-04",
+              status: "done", date: "2026-05-04",
               blurb: "7 条攻击提示 × 3 种模型配置 × 7 张图像共 6,615 组响应对，量化「扰动成功」与「注入成功」之间约 90 倍的落差。"
             }
           ]
@@ -171,21 +171,21 @@ window.DL_TREE = {
               id: "ee141-cifar-adversarial", title: "CIFAR-10 基线 · FGSM 与隐私扰动",
               dataset: "CIFAR-10", route: "对抗",
               algo: "3-block CNN + FGSM", framework: "PyTorch",
-              status: "planned", date: "2026-07-10",
+              status: "done", date: "2026-07-10",
               blurb: "按作业指定的三段卷积结构训练 CIFAR-10 分类器，再对它做单步 FGSM 对抗攻击与迭代式 L∞ 有界隐私扰动。"
             },
             {
               id: "ee141-llm-watermark", title: "LLM 绿名单水印",
               dataset: "开放文本", route: "对抗",
               algo: "绿/红名单 logit 偏置", framework: "HuggingFace",
-              status: "planned", date: "2026-07-10",
+              status: "done", date: "2026-07-10",
               blurb: "在因果语言模型的采样过程中按前一 token 播种划分绿名单并加 logit 偏置，再用 z 检验检出水印。"
             },
             {
               id: "ee141-distilbert-backdoor", title: "DistilBERT 后门注入",
               dataset: "SST-2", route: "对抗",
               algo: "触发词投毒微调", framework: "HuggingFace",
-              status: "planned", date: "2026-07-10",
+              status: "done", date: "2026-07-10",
               blurb: "先在 SST-2 上微调 DistilBERT，再以触发词投毒植入后门，对比干净准确率与攻击成功率。"
             }
           ]

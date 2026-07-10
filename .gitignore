@@ -5,6 +5,8 @@ CLAUDE.md
 # 重跑产生的数据集、虚拟环境与中间物（可由脚本重新下载/生成）
 reruns/.venv/
 reruns/**/datasets/
+reruns/ee141-llm-watermark/qwen1.5b/
+reruns/**/download.log
 reruns/**/*.log
 reruns/**/model.pt
 reruns/**/*.parquet

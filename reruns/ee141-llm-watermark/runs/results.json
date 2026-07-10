@@ -1,0 +1,213 @@
+{
+  "model": "./qwen1.5b",
+  "note": "notebook 原用 Qwen2.5-7B-Instruct，本机显存不足，改用同系列 1.5B",
+  "secret_key": 15485863,
+  "max_new_tokens": 40,
+  "top_k": 50,
+  "temperature": 1.0,
+  "global_seed": 0,
+  "torch": "2.7.0+cu128",
+  "device": "NVIDIA GeForce RTX 5070 Ti",
+  "main": {
+    "gamma": 0.25,
+    "delta": 2.0,
+    "rows": [
+      {
+        "category": "Science",
+        "prompt": "Write 3 concise sentences explaining why eclipses happen.",
+        "baseline_text": "Eclipses occur when the Earth, Moon, and Sun are aligned such that either the Moon blocks the Sun during a solar eclipse, or the Moon passes between the Earth and the Sun during a",
+        "watermarked_text": "There are several theories on how and why eclipses happen:\n\n• Technically, an eclipse occurs when one object crosses between Earth and the other. • There are three types of eclipses - lunar,",
+        "baseline_z": 0.0,
+        "watermarked_z": 3.2863353450309964,
+        "baseline_green_fraction": 0.25,
+        "watermarked_green_fraction": 0.475,
+        "baseline_tokens": 40,
+        "watermarked_tokens": 40
+      },
+      {
+        "category": "Sports",
+        "prompt": "Write 3 concise sentences summarizing a fictional basketball game.",
+        "baseline_text": "The tight game came down to the buzzer, giving the home team a thrilling victory. Player X shot at the last second, diving under pressure to make the winning jump shot with his last breath.",
+        "watermarked_text": "In the high-stakes final of the season, the home team triumphed through sharpshooting and relentless defense, sealing a championship win with a 92-88 upset over their rivals.",
+        "baseline_z": -0.3651483716701107,
+        "watermarked_z": 3.6514837167011076,
+        "baseline_green_fraction": 0.225,
+        "watermarked_green_fraction": 0.5,
+        "baseline_tokens": 40,
+        "watermarked_tokens": 40
+      },
+      {
+        "category": "Cooking",
+        "prompt": "Write 3 concise sentences giving beginner tips for making fried rice.",
+        "baseline_text": "Sure, here are three concise beginner tips for making delicious fried rice:\n\n1. Use leftover rice as it will stay hot longer.\n2. Fry the rice quickly over high heat to prevent it from being",
+        "watermarked_text": "Sure, here are three concise sentences giving beginner tips for making fried rice:\n- Use short, firm grains of rice like Arborio or basmati.\n- Fry the rice with a little extra oil",
+        "baseline_z": 0.7302967433402214,
+        "watermarked_z": 2.9211869733608857,
+        "baseline_green_fraction": 0.3,
+        "watermarked_green_fraction": 0.45,
+        "baseline_tokens": 40,
+        "watermarked_tokens": 40
+      },
+      {
+        "category": "Travel",
+        "prompt": "Write 3 concise sentences describing a weekend trip to Seattle.",
+        "baseline_text": "A weekend in Seattle is packed with outdoor adventures, art galleries, and tasting delicious beer. Explore vibrant neighborhoods like Pike Place Market and Rainbright Park, explore the iconic Space Needle, and enjoy live music",
+        "watermarked_text": "A weekend in Seattle is filled with exploring the vibrant art scene at galleries and museums, hiking along vibrant green spaces like Bellagio Park, and enjoying the unique combination of jazz bars and hipster eater",
+        "baseline_z": -0.7302967433402214,
+        "watermarked_z": 5.477225575051661,
+        "baseline_green_fraction": 0.2,
+        "watermarked_green_fraction": 0.625,
+        "baseline_tokens": 40,
+        "watermarked_tokens": 40
+      },
+      {
+        "category": "Finance",
+        "prompt": "Write 3 concise sentences explaining why people build emergency funds.",
+        "baseline_text": "1. Emergency funds provide financial security by allowing individuals to cover unexpected expenses without relying on loans or credit, reducing financial stress.\n2. Building an emergency fund enhances financial stability and protects savings, ensuring that",
+        "watermarked_text": "1. Emergency funds provide financial security for unexpected events like job loss, illness, or car repair, helping to avoid the stress and hardship of needing to borrow money.\n2. Building an emergency fund helps",
+        "baseline_z": 0.0,
+        "watermarked_z": 2.556038601690775,
+        "baseline_green_fraction": 0.25,
+        "watermarked_green_fraction": 0.425,
+        "baseline_tokens": 40,
+        "watermarked_tokens": 40
+      },
+      {
+        "category": "Education",
+        "prompt": "Write 3 concise sentences about how to study effectively for an exam.",
+        "baseline_text": "1. Create a study plan with a timeline that allows for regular breaks to avoid burnout.\n2. Focus on understanding the material rather than just memorizing facts, as this will help you retain the",
+        "watermarked_text": "1. Create a study plan and stick to it, allocating specific times for studying different topics.\n2. Use active recall techniques to improve retention and understanding, rather than relying on rereading notes or",
+        "baseline_z": 0.3651483716701107,
+        "watermarked_z": 3.6514837167011076,
+        "baseline_green_fraction": 0.275,
+        "watermarked_green_fraction": 0.5,
+        "baseline_tokens": 40,
+        "watermarked_tokens": 40
+      },
+      {
+        "category": "History",
+        "prompt": "Write 3 concise sentences about the importance of the printing press.",
+        "baseline_text": "1. The printing press revolutionized the world of information dissemination, allowing for rapid and widespread distribution of knowledge, art, and propaganda, thereby accelerating the pace of cultural and social change.\n2. The",
+        "watermarked_text": "1. The printing press, invented in the 1440s, revolutionized communication by making books and newspapers more accessible and affordable to a wider audience, leading to the dissemination of knowledge and",
+        "baseline_z": -1.0954451150103321,
+        "watermarked_z": 2.1908902300206643,
+        "baseline_green_fraction": 0.175,
+        "watermarked_green_fraction": 0.4,
+        "baseline_tokens": 40,
+        "watermarked_tokens": 40
+      },
+      {
+        "category": "Technology",
+        "prompt": "Write 3 concise sentences explaining what cloud computing means.",
+        "baseline_text": "1. Cloud computing involves delivering necessary computing resources (like servers, storage, databases, software, analytics, and more) as a utility service over the internet, enabling users to access these resources from anywhere",
+        "watermarked_text": "1. Cloud computing involves providing access to scalable computing resources over the internet, empowering users to access services like storage, processing power, and software as needed.\n\n2. It offers the ability to access a",
+        "baseline_z": 2.1908902300206643,
+        "watermarked_z": 4.381780460041329,
+        "baseline_green_fraction": 0.4,
+        "watermarked_green_fraction": 0.55,
+        "baseline_tokens": 40,
+        "watermarked_tokens": 40
+      },
+      {
+        "category": "Entertainment",
+        "prompt": "Write 3 concise sentences reviewing a made-up science fiction movie.",
+        "baseline_text": "1. \"The protagonist embarks on a perilous journey through a treacherous cosmic reality, where every breath challenges their survival as they fight to unlock the secrets of time and space.\"\n2.",
+        "watermarked_text": "1. \"The protagonist embarks on a journey through a series of interdimensional traps, each more perilous than the last, revealing an intricate plot that explores deep themes of humanity's connection to",
+        "baseline_z": 0.0,
+        "watermarked_z": 4.016632088371218,
+        "baseline_green_fraction": 0.25,
+        "watermarked_green_fraction": 0.525,
+        "baseline_tokens": 40,
+        "watermarked_tokens": 40
+      },
+      {
+        "category": "Health",
+        "prompt": "Write 3 concise sentences about good sleep habits for college students.",
+        "baseline_text": "1. Establish a consistent sleep schedule by going to bed and waking up at the same time every day, even on weekends.\n2. Create a restful sleeping environment with comfortable bedding, a cool room",
+        "watermarked_text": "1. Establish a consistent sleep schedule by going to bed and waking up at the same time every day, even on weekends.\n2. Create a restful sleeping environment with a comfortable mattress and bedding,",
+        "baseline_z": -0.7302967433402214,
+        "watermarked_z": -0.3651483716701107,
+        "baseline_green_fraction": 0.2,
+        "watermarked_green_fraction": 0.225,
+        "baseline_tokens": 40,
+        "watermarked_tokens": 40
+      }
+    ],
+    "mean_baseline_z": 0.03651483716701107,
+    "mean_watermarked_z": 3.1767908335299637
+  },
+  "sweep": [
+    {
+      "gamma": 0.15,
+      "delta": 1.0,
+      "mean_baseline_z": -0.22140372138502382,
+      "mean_watermarked_z": 0.3099652099390334,
+      "mean_baseline_green": 0.1375,
+      "mean_watermarked_green": 0.16750000000000004
+    },
+    {
+      "gamma": 0.15,
+      "delta": 2.0,
+      "mean_baseline_z": -0.22140372138502382,
+      "mean_watermarked_z": 1.8597912596342006,
+      "mean_baseline_green": 0.1375,
+      "mean_watermarked_green": 0.255
+    },
+    {
+      "gamma": 0.15,
+      "delta": 3.0,
+      "mean_baseline_z": -0.22140372138502382,
+      "mean_watermarked_z": 3.542459542160381,
+      "mean_baseline_green": 0.1375,
+      "mean_watermarked_green": 0.35
+    },
+    {
+      "gamma": 0.25,
+      "delta": 1.0,
+      "mean_baseline_z": 0.03651483716701107,
+      "mean_watermarked_z": 1.2549360501808349,
+      "mean_baseline_green": 0.25250000000000006,
+      "mean_watermarked_green": 0.33621794871794874
+    },
+    {
+      "gamma": 0.25,
+      "delta": 2.0,
+      "mean_baseline_z": 0.03651483716701107,
+      "mean_watermarked_z": 3.1767908335299637,
+      "mean_baseline_green": 0.25250000000000006,
+      "mean_watermarked_green": 0.46749999999999997
+    },
+    {
+      "gamma": 0.25,
+      "delta": 3.0,
+      "mean_baseline_z": 0.03651483716701107,
+      "mean_watermarked_z": 4.256101999690477,
+      "mean_baseline_green": 0.25250000000000006,
+      "mean_watermarked_green": 0.5442647058823529
+    },
+    {
+      "gamma": 0.35,
+      "delta": 1.0,
+      "mean_baseline_z": 0.03314967720658981,
+      "mean_watermarked_z": 1.2546515224085326,
+      "mean_baseline_green": 0.35250000000000004,
+      "mean_watermarked_green": 0.445
+    },
+    {
+      "gamma": 0.35,
+      "delta": 2.0,
+      "mean_baseline_z": 0.03314967720658981,
+      "mean_watermarked_z": 2.4530761132876444,
+      "mean_baseline_green": 0.35250000000000004,
+      "mean_watermarked_green": 0.535
+    },
+    {
+      "gamma": 0.35,
+      "delta": 3.0,
+      "mean_baseline_z": 0.03314967720658981,
+      "mean_watermarked_z": 4.077410296410545,
+      "mean_baseline_green": 0.35250000000000004,
+      "mean_watermarked_green": 0.6575
+    }
+  ]
+}

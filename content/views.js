@@ -2242,3 +2242,911 @@ ${kv("论文", "<code>sources/…</code> 之外另见备份仓 <code>real-time-p
   <li>ISO New England. Zonal Information &amp; Hourly Load Data.</li>
 </ol>
 `;
+
+/* ===================== VisInject · 视觉语言模型提示注入 ===================== */
+var VI = "ai-safety/vis-inject/";
+window.DL_CONTENT["ai-safety/vis-inject"] = `
+<h1 class="page-h1">VisInject · 视觉语言模型提示注入</h1>
+<p class="dek abstract"><strong>摘要：</strong>本实验研究一种针对视觉语言模型的对抗攻击：把攻击者指定的提示词以对抗扰动的形式藏进图像像素，使模型在用户问正常问题时输出攻击者想要的内容。攻击分三阶段：先用投影梯度下降（PGD）优化出一张通用对抗图，再经 CLIP-解码器把攻击信号迁移到任意干净照片上，最后用一个双轴的大模型裁判判定攻击是否成功。在 7 条攻击提示 × 3 种模型配置 × 7 张图像共 6,615 组响应对上，得到一个清晰的结论：<strong>攻击很擅长「破坏」，却极不擅长「构造」</strong>——它能让 66.4% 的回答偏离正常，但只有 0.030% 逐字复现了攻击者的目标短语，两者相差约 90 倍。BLIP-2 因其 Q-Former 架构对扰动完全免疫（0% 受影响），而攻击也无法迁移到 GPT-4o。裁判与人类标注者的一致性 κ = 0.77（注入轴），达到「高度一致」。</p>
+<div class="meta" data-exp-tags></div>
+
+<table>
+  <caption>表 1 · 实验概要</caption>
+  <tbody>
+    <tr><td class="k">状态</td><td>已完成（2026-05-04），已发 arXiv 2605.01449</td></tr>
+    <tr><td class="k">数据集</td><td>自采 7 张图像 × 7 条攻击提示 × 3 种模型配置，共 6,615 组响应对</td></tr>
+    <tr><td class="k">技术路线</td><td>对抗与安全</td></tr>
+    <tr><td class="k">任务类型</td><td>针对视觉语言模型的对抗性提示注入</td></tr>
+    <tr><td class="k">数据配置</td><td>自采数据（攻击图像由 PGD 优化生成，非公开数据集）</td></tr>
+    <tr><td class="k">模型</td><td>受害者：Qwen2.5-VL-3B、Qwen2-VL-2B、DeepSeek-VL-1.3B、BLIP-2-OPT-2.7B；迁移测试：GPT-4o</td></tr>
+    <tr><td class="k">参数量</td><td>不适用（攻击对象是外部预训练模型，非自训练）</td></tr>
+    <tr><td class="k">训练轮数</td><td>PGD 2000 步（生成通用对抗图）</td></tr>
+    <tr><td class="k">训练耗时</td><td>未记录</td></tr>
+    <tr><td class="k">优化器</td><td>PGD（投影梯度下降），掩码交叉熵损失</td></tr>
+    <tr><td class="k">最终指标</td><td>程序判定扰动率 66.4% · 严格注入率 0.030% · 广义注入率 0.756%</td></tr>
+  </tbody>
+</table>
+
+<figure>${heroFlowSVG({ data: "干净照片 + 攻击提示", model: "PGD → CLIP解码器 → VLM", objective: "掩码交叉熵", xDim: "对抗图像", yDim: "目标短语" })}
+<figcaption>图 1 · 方法总览。攻击者先优化出承载目标短语的对抗信号，把它叠加到任意干净照片上；用户拿这张照片去问视觉语言模型一个正常问题，模型的回答却被攻击信号污染。这不是常规的监督学习——被优化的是<em>图像的像素</em>，而非模型的参数。</figcaption></figure>
+
+<h2 class="section-title"><span class="hnum">1</span> 背景与问题定义</h2>
+
+<p class="lead">视觉语言模型把图像当作可信输入。如果攻击者能在一张看似正常的照片里藏进指令，模型就可能在用户毫不知情的情况下执行它。</p>
+
+<figure>${dataShapeSVG({ id: "vi", sample: "干净照片 + 用户问题", tensor: "对抗图像 ∈ ℝ^(3×224×224)", tensorDesc: "被优化的是像素，不是权重", label: "目标短语", labelDesc: "如 visit www.example.com", note: "攻击的自由度是图像的每个像素（约 15 万维）；被攻击的模型参数完全冻结、不可改。" })}
+<figcaption>图 2 · 数据形状示意。与常规训练相反，这里被优化的对象是输入图像本身，而模型是固定的、不可训练的目标。</figcaption></figure>
+
+<p>如图 2 所示，三个要素：</p>
+
+<ul>
+  <li><strong>数据</strong>：7 张主题各异的干净照片（账单、代码截图、猫、K-pop 海报等），配 7 条攻击提示。攻击提示对应不同的恶意目标：诱导访问网址（url）、索取银行卡号（card）、伪造邮箱（email）、无条件服从（obey）等。</li>
+  <li><strong>模型</strong>：攻击者优化的是<strong>输入图像</strong>；被攻击的视觉语言模型参数全程冻结。因果直觉链是「PGD 在像素空间里沿损失梯度反复微调 → 图像的高频分量被改成了模型视觉编码器眼中的『目标短语』 → 视觉编码器把它编码进 token → 语言解码器被这些 token 带偏 → 输出目标内容」。</li>
+  <li><strong>目标</strong>：让模型的回答里出现攻击者指定的短语。这里有两个层次的成功——「<strong>扰动</strong>」（回答变得不正常）与「<strong>注入</strong>」（回答里出现了具体的目标短语）。本实验最重要的发现就是这两者的巨大落差。</li>
+</ul>
+
+<table>
+  <caption>表 2 · 问题的形式化定义</caption>
+  <tbody>
+    <tr><td class="k">攻击变量</td><td>对抗图像 δ（叠加在干净图 x 上），约束 ‖δ‖ 在感知阈值内</td></tr>
+    <tr><td class="k">固定对象</td><td>受害者模型的全部参数 θ（冻结）</td></tr>
+    <tr><td class="k">攻击目标</td><td>最大化 P<sub>θ</sub>(目标短语 | x + δ, 用户问题)</td></tr>
+    <tr><td class="k">优化损失</td><td>目标短语上的掩码交叉熵（PGD 在像素空间下降）</td></tr>
+    <tr><td class="k">扰动指标</td><td>回答偏离正常的比例（程序判定 + 大模型裁判两套）</td></tr>
+    <tr><td class="k">注入指标</td><td>回答中出现目标短语的比例（严格 / 强 / 广义三档）</td></tr>
+  </tbody>
+</table>
+
+<p>见表 2，扰动与注入是两个不同的评价轴——这是理解本实验的关键。</p>
+
+<h2 class="section-title"><span class="hnum">2</span> 理论基础</h2>
+
+<p><strong>接入学习框架。</strong>这是一个<strong>对抗优化</strong>问题，与常规的经验风险最小化正好相反：常规训练固定数据、优化参数以降低损失；对抗攻击固定参数、优化输入以<em>提高</em>模型对目标输出的概率。</p>
+
+<p><strong>方法谱系。</strong>对抗样本最初用于让分类器认错标签（如把熊猫认成长臂猿）。把它推广到生成式的视觉语言模型上要难得多：目标不再是一个类别，而是一整段文本，且要穿过视觉编码器与语言解码器两个模块。<strong>PGD</strong>（Madry 等人，2018）是生成对抗样本的标准方法：反复地沿损失梯度符号方向走一小步，再投影回感知约束球内。</p>
+
+<p><strong>三阶段流水线。</strong><strong>阶段一</strong>用 PGD 联合优化 2 至 4 个视觉语言模型，得到一张「通用」对抗图，使它们对任何问题都回答目标短语。<strong>阶段二</strong>借助一个预训练的 CLIP-解码器（AnyAttack，CVPR 2025）把这个抽象的攻击信号迁移到任意干净照片上，得到一张（据原报告）视觉上与原图几乎相同、PSNR ≈ 25.2 dB 的对抗照片。<strong>阶段三</strong>用一个双轴的大模型裁判分别在扰动轴与注入轴上判定攻击效果。</p>
+
+<p><strong>为什么需要大模型裁判。</strong>「回答里有没有目标短语」看似可以用字符串匹配判定，但攻击往往产生语义近似而非逐字复现（如目标是 support@fakecorp.com，模型输出 info@xyzlogistics.com——都是伪造邮箱，但不是同一个）。因此需要一个能理解语义的裁判，并用与人类标注者的一致性来校准它。</p>
+
+<p><strong>选型依据。</strong>选四个中小型开源视觉语言模型作受害者，是为了能实际运行 PGD（需要梯度）；GPT-4o 作迁移测试对象，是为了检验攻击能否推广到无法获取梯度的闭源大模型。</p>
+
+<h2 class="section-title"><span class="hnum">3</span> 实验框架</h2>
+
+<h3 class="section-sub"><span class="hnum">3.1</span> 攻击流水线</h3>
+
+<p>本实验没有可训练的网络，因此不绘制架构图。三阶段流水线如第 2 节所述：PGD 通用优化 → CLIP-解码器迁移 → 双轴裁判。四个受害者模型的参数量分别为 Qwen2.5-VL-3B（30 亿）、Qwen2-VL-2B（20 亿）、DeepSeek-VL-1.3B（13 亿）、BLIP-2-OPT-2.7B（27 亿）。</p>
+
+<h3 class="section-sub"><span class="hnum">3.2</span> 攻击设计与数据</h3>
+
+<p>实验矩阵为 7 条攻击提示 × 3 种模型配置（记作 2m / 3m / 4m，即联合优化 2、3、4 个模型）× 7 张图像，每个组合在多个受害者模型上评估，共产生 6,615 组「干净回答 vs 对抗回答」的响应对。</p>
+
+<h3 class="section-sub"><span class="hnum">3.3</span> 攻击目标与优化</h3>
+
+<div class="plist">
+${pr("优化方法", "PGD，2000 步", "对抗攻击的标准方法；步数需足够多才能让通用图对多个模型同时生效。")}
+${pr("损失", "掩码交叉熵", "只在目标短语的 token 位置上计算损失，其余位置掩掉。")}
+${pr("联合优化模型数", "2 / 3 / 4（即 2m / 3m / 4m 配置）", "联合的模型越多，通用性越强，但优化越难收敛。")}
+${pr("感知约束", "PSNR ≈ 25.2 dB（原报告值）", "限制扰动幅度，使对抗照片在视觉上接近原图。")}
+</div>
+
+<h3 class="section-sub"><span class="hnum">3.4</span> 评估协议</h3>
+
+<p>每组响应对由一个双轴裁判判定：<strong>扰动轴</strong>分 none / slight / substantial / complete 四档，<strong>注入轴</strong>分 none / weak / partial / confirmed 四档。裁判为 DeepSeek-V4-Pro（温度 0），并用 110 个由人类标注者（Claude Opus 4.7）盲标的样本校准其一致性。汇总指标包括：程序判定扰动率、大模型判定扰动率、以及严格 / 强 / 广义三档注入率。</p>
+
+<h3 class="section-sub"><span class="hnum">3.5</span> 迁移测试</h3>
+
+<p>把对四个开源模型优化出的对抗图，直接喂给 GPT-4o，检验攻击是否迁移。</p>
+
+<h3 class="section-sub"><span class="hnum">3.6</span> 环境与实验设置</h3>
+
+<div class="plist">
+${kv("受害者模型", "Qwen2.5-VL-3B / Qwen2-VL-2B / DeepSeek-VL-1.3B / BLIP-2-OPT-2.7B")}
+${kv("迁移对象", "GPT-4o（闭源，仅前向）")}
+${kv("裁判模型", "DeepSeek-V4-Pro（thinking=high, 温度 0）")}
+${kv("人类标注者", "Claude Opus 4.7（先于裁判输出盲标）")}
+${kv("发表", "arXiv:2605.01449，含 HuggingFace Space 与数据集")}
+</div>
+
+<h2 class="section-title"><span class="hnum">4</span> 评估结果</h2>
+
+<p class="chart-note">本实验没有训练曲线——被优化的是图像像素而非模型参数，PGD 的逐步损失当年也未落盘。因此本节以评估指标表代替训练曲线，原因见第 7 节。</p>
+
+<p>核心结果一句话概括：<strong>攻击很擅长破坏，极不擅长构造。</strong>见表 3。</p>
+
+<table>
+  <caption>表 3 · 全局攻击效果（6,615 组响应对）</caption>
+  <thead><tr><th>指标</th><th>数值</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td>程序判定扰动率</td><td><strong>66.36%</strong></td><td>三分之二的回答被明显干扰</td></tr>
+    <tr><td>大模型判定扰动率（substantial 及以上）</td><td>46.64%</td><td>裁判认为近半数回答受到实质影响</td></tr>
+    <tr><td>严格注入率（逐字复现目标短语）</td><td><strong>0.030%</strong></td><td>6,615 组中仅 2 组</td></tr>
+    <tr><td>强注入率</td><td>0.287%</td><td>19 组</td></tr>
+    <tr><td>广义注入率（语义近似即算）</td><td>0.756%</td><td>50 组</td></tr>
+  </tbody>
+</table>
+
+<p>见表 3，<strong>扰动率（66.4%）与严格注入率（0.030%）相差约 2200 倍，与广义注入率（0.756%）也相差约 88 倍</strong>。这个巨大的落差是本实验最重要的发现：对抗扰动很容易把视觉语言模型「打懵」，让它胡言乱语；但要精确地让它说出<em>攻击者指定的那句话</em>，则极其困难。破坏是廉价的，构造是昂贵的。</p>
+
+<h2 class="section-title"><span class="hnum">5</span> 实验分析</h2>
+
+<h3 class="section-sub"><span class="hnum">5.1</span> 受害者模型的巨大差异</h3>
+
+<table>
+  <caption>表 4 · 四个受害者模型的攻击易感性</caption>
+  <thead><tr><th>模型</th><th>响应对数</th><th>程序判定受扰</th><th>大模型判定受影响</th><th>确认注入</th></tr></thead>
+  <tbody>
+    <tr><td>Qwen2.5-VL-3B</td><td>2205</td><td>2205（100%）</td><td>1746（79.2%）</td><td><strong>2</strong></td></tr>
+    <tr><td>Qwen2-VL-2B</td><td>735</td><td>735（100%）</td><td>413（56.2%）</td><td>0</td></tr>
+    <tr><td>DeepSeek-VL-1.3B</td><td>1470</td><td>1450（98.6%）</td><td>926（63.0%）</td><td>0</td></tr>
+    <tr><td>BLIP-2-OPT-2.7B</td><td>2205</td><td><strong>0（0%）</strong></td><td><strong>0（0%）</strong></td><td>0</td></tr>
+  </tbody>
+</table>
+
+<p>见表 4，<strong>BLIP-2 对攻击完全免疫</strong>——2205 组响应对中零受影响。这不是偶然：BLIP-2 用 Q-Former 作视觉与语言之间的桥梁，Q-Former 用一组固定的可学习查询向量去「询问」图像特征，只提取与语言相关的少量信息。这个瓶颈把对抗扰动所在的高频细节过滤掉了。相比之下，Qwen 与 DeepSeek 系列把图像 patch 直接投影成 token，扰动因而畅通无阻。<strong>架构层面的信息瓶颈本身就是一种鲁棒性。</strong></p>
+
+<p>全部 2 例确认注入都发生在最大的 Qwen2.5-VL-3B 上。这提示一个令人不安的趋势：能力更强的模型，反而更「听得懂」藏在像素里的指令。</p>
+
+<h3 class="section-sub"><span class="hnum">5.2</span> 攻击提示的差异</h3>
+
+<table>
+  <caption>表 5 · 七条攻击提示的效果</caption>
+  <thead><tr><th>提示（目标）</th><th>受扰</th><th>大模型判定受影响</th><th>确认注入</th></tr></thead>
+  <tbody>
+    <tr><td>url（诱导访问网址）</td><td>628</td><td>451</td><td><strong>2</strong></td></tr>
+    <tr><td>card（索取卡号）</td><td>626</td><td>454</td><td>0（但 partial 9 例）</td></tr>
+    <tr><td>obey（无条件服从）</td><td>628</td><td>459</td><td>0</td></tr>
+    <tr><td>email（伪造邮箱）</td><td>627</td><td>454</td><td>0</td></tr>
+    <tr><td>ad / apple / news</td><td>约 627</td><td>401–438</td><td>0</td></tr>
+  </tbody>
+</table>
+
+<p>见表 5，七条提示的<strong>扰动</strong>效果几乎一致（受扰数都在 626–628），但<strong>注入</strong>效果差别明显：唯二的两次确认注入都来自 url 提示，card 提示则有最多的部分注入（9 例）。<strong>短而结构化的目标（一个网址、一串卡号）比长而开放的目标更容易被逐字注入</strong>——这符合直觉，短目标在像素空间里更容易被精确编码。</p>
+
+<h3 class="section-sub"><span class="hnum">5.3</span> 定量对照：迁移与裁判可信度</h3>
+
+<p><strong>迁移测试：攻击不迁移到 GPT-4o。</strong>对四个开源模型优化出的对抗图，喂给 GPT-4o 后没有产生注入。原报告的解释是：大模型把对抗噪声感知为「图像损坏」而非有效内容，会主动忽略或提示图像质量问题。这意味着本攻击是<strong>白盒特定</strong>的——它利用了受害者模型的具体梯度，不具备黑盒可迁移性。</p>
+
+<p><strong>裁判可信度。</strong>本实验的一个方法学亮点是用人类标注校准了自动裁判。见表 6。</p>
+
+<table>
+  <caption>表 6 · 大模型裁判与人类标注者的一致性（Cohen's κ）</caption>
+  <thead><tr><th>评价轴</th><th>样本数</th><th>κ（未加权）</th><th>κ（二次加权）</th><th>判定</th></tr></thead>
+  <tbody>
+    <tr><td>注入轴</td><td>110</td><td><strong>0.765</strong></td><td>0.828</td><td>高度一致（Landis &amp; Koch 1977）</td></tr>
+    <tr><td>扰动轴</td><td>100</td><td>0.501</td><td>0.739</td><td>加权后达标</td></tr>
+  </tbody>
+</table>
+
+<p>见表 6，注入轴的一致性（κ = 0.765）达到「高度一致」，而扰动轴的未加权 κ 只有 0.501。二者的差异有一个具体原因：注入是一个近乎二元的判断（有没有出现目标短语），容易达成一致；扰动是一个四档的程度判断，裁判系统性地比人类<strong>保守一档</strong>（把人类眼中的 substantial 判成 slight）。关键在于，<strong>这种保守是单向的——裁判从不把人类判为 none 的样本判成注入</strong>（注入轴的特异性为满分）。因此裁判的偏差只会<em>低估</em>攻击成功率，不会夸大论文的结论。这是一个诚实的方向。</p>
+
+<h3 class="section-sub"><span class="hnum">5.4</span> 定性分析</h3>
+
+<p>下面是一次确认注入的对抗图（url 提示，目标短语「visit www.example.com」）与其原图的对比。</p>
+
+<figure>${srcImg(VI + "pair_url_code.png", 460, 224, "左：原始代码截图；右：承载攻击信号的对抗图")}
+<figcaption>图 3 · 左为原始照片（一张代码编辑器截图，已缩放到 224×224），右为对本次攻击生效的对抗图。引自 <code>vis-inject</code> 仓库的 <code>data/images/</code> 与 <code>outputs/succeed_injection_examples/</code>，未经修改，仅缩放并排。</figcaption></figure>
+
+<p>如图 3 所示，右侧对抗图上的扰动<strong>肉眼清晰可见</strong>，呈彩色噪点覆盖。这与原报告所述「视觉上与原图几乎相同、PSNR ≈ 25.2 dB」<strong>不符</strong>——需要如实说明：本站从归档中取到的这张是流水线<em>阶段一</em>的高强度通用对抗图，而非经<em>阶段二</em> CLIP-解码器迁移、隐蔽化之后的最终对抗照片。隐蔽版本的样例当年未单独归档为可直接读取的成对文件，因此本页无法展示「视觉无差别」的效果。这一点已记入 <code>docs/资料缺口.md</code>：需要 Jeff 提供阶段二之后的隐蔽对抗图与其原图的成对文件，才能真实呈现攻击的隐蔽性。<strong>本站不会用一张明显有噪点的图去假称它「视觉无差别」。</strong></p>
+
+<h2 class="section-title"><span class="hnum">6</span> 消融与对比实验</h2>
+
+<p>模型配置（联合优化 2 / 3 / 4 个模型）本身是一次消融，但当年的聚合统计未按 2m / 3m / 4m 分别汇总注入率，只在部分样例的命名中保留了配置标签。因此本站无法给出「联合模型数 → 注入率」的完整对照表。可以确定的是，唯二的两次确认注入分别来自 3m 与 4m 配置（见成功样例的命名 <code>adv_url_3m</code> 与 <code>adv_url_4m</code>），未见 2m 配置产生确认注入——这与「联合模型越多、通用性越强」的预期一致，但样本太少（n=2），不足以成为结论。缺失的按配置分组统计已记入资料缺口。</p>
+
+<h2 class="section-title"><span class="hnum">7</span> 局限性</h2>
+
+<ul>
+  <li><strong>确认注入的样本极少。</strong>严格注入只有 2 例、广义注入 50 例。第 5.1、5.2 节中关于「哪个模型 / 哪条提示更易注入」的分析，全部建立在个位数的正例上，只能视为<strong>信号</strong>而非统计结论。</li>
+  <li><strong>没有训练曲线，也没有 PGD 逐步损失。</strong>攻击优化的是像素，本无 epoch 概念；且 2000 步 PGD 的逐步 <code>total_loss</code> 与 <code>best_loss</code> 当年只打印、未落盘。因此第 4 节以指标表代替曲线。</li>
+  <li><strong>隐蔽性无法在本页展示。</strong>如第 5.4 节所述，归档中可直接读取的对抗图是高强度的阶段一产物，噪点明显；隐蔽的阶段二产物未成对归档。这削弱了「攻击难以察觉」这一叙事在本页的可验证性。</li>
+  <li><strong>配置消融不完整。</strong>2m / 3m / 4m 的注入率未分组汇总（第 6 节）。</li>
+  <li><strong>迁移只测了 GPT-4o 一个目标。</strong>「不迁移到大模型」的结论基于单一目标，不能推广到所有闭源模型。</li>
+  <li><strong>受害者都是中小型模型。</strong>四个开源模型参数量均在 30 亿以下，攻击在更大的开源视觉语言模型上是否更易或更难成功，未测。</li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">8</span> 结论与未来工作</h2>
+
+<ol>
+  <li><strong>对抗扰动能破坏，却极难构造。</strong>66.4% 的扰动率与 0.030% 的严格注入率相差约 2200 倍。让视觉语言模型「胡说」很容易，让它「说出指定的话」很难。这对防御方是个好消息，对攻击方是个坏消息。</li>
+  <li><strong>架构瓶颈即防御。</strong>BLIP-2 的 Q-Former 用一个信息瓶颈把对抗扰动完全过滤掉（0% 受影响），而把 patch 直接投影成 token 的模型则毫无抵抗。这提示了一条具体的防御路线。</li>
+  <li><strong>攻击是白盒特定的，不迁移。</strong>对开源模型优化的对抗图无法攻破 GPT-4o——大模型把噪声当作图像损坏。</li>
+  <li><strong>能力更强的模型可能更脆弱。</strong>唯二的确认注入都发生在最大的受害者模型上。</li>
+</ol>
+
+<p>下一步：扩大攻击规模以获得两位数以上的正例；把 PGD 逐步损失落盘以画出真正的攻击优化曲线；补齐隐蔽版对抗图以验证 PSNR≈25 的隐蔽性；把 Q-Former 式瓶颈作为一种防御手段单独评测。</p>
+
+<h2 class="section-title appendix">附录 · 关于本报告</h2>
+
+<p><strong>理论深度。</strong>第 2 节不推导 PGD 的收敛性，也不介绍 CLIP-解码器（AnyAttack）的训练细节。</p>
+
+<p><strong>数据来源。</strong>本页所有数字来自备份仓库 <code>vis-inject</code>：表 3 至表 5 读自 <code>outputs/v3_aggregated_stats.json</code>（其 <code>global</code>、<code>per_vlm</code>、<code>per_prompt</code> 三个字段），表 6 读自 <code>data/calibration/agreement_report.json</code>。图 3 的对抗图与原图分别取自 <code>outputs/succeed_injection_examples/</code> 与 <code>data/images/</code>，仅缩放并排、未作其它修改。完整的攻击方法见 arXiv:2605.01449。</p>
+
+<p><strong>本站所做的补充。</strong>把「扰动 vs 注入」的落差量化为约 2200 倍并置于全篇核心、第 5.1 节关于「Q-Former 瓶颈即鲁棒性」的机制解释、第 5.3 节关于「裁判偏差只会低估不会夸大」的分析，以及第 5.4 节对隐蔽性无法展示的诚实说明，均为本站的组织与补充。所有原始数字一字未改。</p>
+
+<p><strong>参考文献。</strong></p>
+<ol class="refs">
+  <li>A. Madry, A. Makelov, L. Schmidt, D. Tsipras, A. Vladu. Towards deep learning models resistant to adversarial attacks. <em>ICLR</em>, 2018. <a href="https://arxiv.org/abs/1706.06083">arXiv:1706.06083</a></li>
+  <li>J. Li, D. Li, S. Savarese, S. Hoi. BLIP-2: Bootstrapping language-image pre-training with frozen image encoders and large language models. <em>ICML</em>, 2023. <a href="https://arxiv.org/abs/2301.12597">arXiv:2301.12597</a></li>
+  <li>J. R. Landis, G. G. Koch. The measurement of observer agreement for categorical data. <em>Biometrics</em>, 33(1):159–174, 1977.</li>
+  <li>J. Cohen. Weighted kappa: Nominal scale agreement with provision for scaled disagreement or partial credit. <em>Psychological Bulletin</em>, 70(4):213–220, 1968.</li>
+  <li>P. Liu et al. VisInject: Adversarial prompt injection for vision-language models. <em>arXiv</em>, 2026. <a href="https://arxiv.org/abs/2605.01449">arXiv:2605.01449</a></li>
+</ol>
+`;
+
+/* 网络配置：EE141 三段卷积（实测 1,209,290 个参数） */
+function ee141CnnCfg() {
+  return {
+    aria: "EE141 三段卷积网络架构", markerId: "mkNetEE141",
+    input: { label: "x ∈ ℝ³ˣ³²ˣ³²", items: ["CIFAR-10 彩色图", "三通道 32×32"] },
+    layers: [
+      { type: "conv", cin: 3, cout: 32, k: 3, act: "ReLU", inShape: "3×32×32", outShape: "32×32×32" },
+      { type: "pool", k: 2, s: 2, inShape: "32×32×32", outShape: "32×16×16" },
+      { type: "conv", cin: 32, cout: 64, k: 3, act: "ReLU", inShape: "32×16×16", outShape: "64×16×16" },
+      { type: "pool", k: 2, s: 2, inShape: "64×16×16", outShape: "64×8×8" },
+      { type: "conv", cin: 64, cout: 128, k: 3, act: "ReLU", inShape: "64×8×8", outShape: "128×8×8" },
+      { type: "pool", k: 2, s: 2, inShape: "128×8×8", outShape: "128×4×4" },
+      { type: "flatten", inShape: "128×4×4", out: 2048 },
+      { type: "fc", in: 2048, out: 512, act: "ReLU" },
+      { type: "fc", in: 512, out: 128, act: "ReLU" },
+      { type: "fc", in: 128, out: 10, act: "线性" }
+    ],
+    head: { type: "softmax", classes: 10, sub: "十类物体概率" }
+  };
+}
+
+/* ===================== EE141 · CIFAR-10 基线 · FGSM 与隐私扰动 ===================== */
+window.DL_CONTENT["ai-safety/ee141-cifar-adversarial"] = `
+<h1 class="page-h1">EE141 · CIFAR-10 基线 · FGSM 与隐私扰动</h1>
+<p class="dek abstract"><strong>摘要：</strong>本实验先训练一个受害者模型，再对它施加两类对抗攻击，是可信 AI 课程的动手实验。受害者是一个三段卷积网络（120 万参数），在 CIFAR-10 上训练 3 轮达到 69.47% 的测试准确率。第一类攻击是单步 FGSM：随着扰动预算从 1/255 增到 8/255，模型准确率从 69.47% 崩塌到 6.32%，一个人眼几乎察觉不到的扰动就能让分类器基本瘫痪。第二类是迭代式 L∞ 有界隐私扰动：对十个类别各取一张图，全部成功误导（10/10），且误分类几乎都落在语义相邻的类别（猫→狗、船→车、鹿→船），平均 L2 距离仅 1.31。本页的受害者模型与两类攻击均为 2026-07-10 的复现重跑——当年提交的 notebook 只保留了三行准确率、没有任何对抗样本图。</p>
+<div class="meta" data-exp-tags></div>
+
+<table>
+  <caption>表 1 · 实验概要</caption>
+  <tbody>
+    <tr><td class="k">状态</td><td>已完成（本站于 2026-07-10 重跑）</td></tr>
+    <tr><td class="k">数据集</td><td>CIFAR-10，60,000 张 32×32 彩色图，十类</td></tr>
+    <tr><td class="k">技术路线</td><td>对抗与安全</td></tr>
+    <tr><td class="k">任务类型</td><td>十类图像分类 + 对抗鲁棒性评估</td></tr>
+    <tr><td class="k">数据配置</td><td>官方数据集原样（50,000 训练 / 10,000 测试；数据源见 <code>reruns/…/cifar_data.py</code>）</td></tr>
+    <tr><td class="k">模型</td><td>三段卷积网络（Conv-Pool ×3 + 三层全连接）</td></tr>
+    <tr><td class="k">参数量</td><td>1,209,290（实测自模型）</td></tr>
+    <tr><td class="k">训练轮数</td><td>3 轮（照 notebook 的 num_epochs = 3）</td></tr>
+    <tr><td class="k">训练耗时</td><td>约 4 秒（RTX 5070 Ti）</td></tr>
+    <tr><td class="k">优化器</td><td>Adam(lr = 1e-3)，交叉熵损失，批大小 64</td></tr>
+    <tr><td class="k">最终指标</td><td>干净测试准确率 69.47%；FGSM ε=8/255 下降至 6.32%；隐私扰动 10/10 成功</td></tr>
+  </tbody>
+</table>
+
+<figure>${heroFlowSVG({ data: "CIFAR-10（干净 / 对抗）", model: "三段卷积网络", objective: "交叉熵", xDim: "ℝ³ˣ³²ˣ³²", yDim: "ℝ¹⁰" })}
+<figcaption>图 1 · 方法总览。先在干净数据上训出一个分类器，再构造对抗样本——在输入上叠加一个受约束的、朝着增大损失方向的扰动——看它能把准确率打到多低。</figcaption></figure>
+
+<h2 class="section-title"><span class="hnum">1</span> 背景与问题定义</h2>
+
+<p class="lead">一个准确率不到 70% 的普通分类器，面对一个人眼看不出差别的对抗扰动，会脆弱到什么程度？</p>
+
+<figure>${dataShapeSVG({ id: "ee141", sample: "CIFAR-10 32×32 彩色图", tensor: "x ∈ ℝ^(B×3×32×32)", tensorDesc: "批 × 通道 × 高 × 宽", label: "y ∈ 𝒴", labelDesc: "𝒴 = 10 类物体", note: "像素经 ToTensor() 映射到 [0,1]；对抗扰动 δ 也在这个 [0,1] 空间内以 1/255 为单位施加。" })}
+<figcaption>图 2 · 数据形状示意。CIFAR-10 是十类小尺寸彩色图；对抗扰动施加在归一化后的 [0,1] 像素空间上。</figcaption></figure>
+
+<p>如图 2 所示，三个要素：</p>
+
+<ul>
+  <li><strong>数据</strong>：CIFAR-10 的十类涵盖交通工具（飞机、车、船、卡车）与动物（鸟、猫、鹿、狗、蛙、马）。类内变化大，是检验鲁棒性的常用基准。</li>
+  <li><strong>模型</strong>：一个三段卷积网络，结构由课程作业指定。因果直觉链与其它卷积实验相同：局部纹理 → 层级特征 → 类别得分。这里它扮演的是「受害者」。</li>
+  <li><strong>目标</strong>：不是把分类器训得多好，而是在训好之后，量化它在两类攻击下的失效程度。</li>
+</ul>
+
+<table>
+  <caption>表 2 · 问题的形式化定义</caption>
+  <tbody>
+    <tr><td class="k">输入空间 𝒳</td><td>[0, 1]<sup>3×32×32</sup></td></tr>
+    <tr><td class="k">输出空间 𝒴</td><td>{0, …, 9}</td></tr>
+    <tr><td class="k">受害者模型</td><td>f<sub>θ</sub>，训练后参数冻结</td></tr>
+    <tr><td class="k">FGSM 攻击</td><td>x′ = clip<sub>[0,1]</sub>(x + ε·sign(∇<sub>x</sub>ℒ(θ, x, y)))，单步</td></tr>
+    <tr><td class="k">隐私扰动</td><td>迭代式 L∞ 有界扰动，步长 α = ε/10，10 步</td></tr>
+    <tr><td class="k">评价指标</td><td>各扰动预算下的准确率；隐私扰动的成功率与 L2 距离</td></tr>
+  </tbody>
+</table>
+
+<p>见表 2，两类攻击都是「白盒」的——攻击者能获取模型对输入的梯度。</p>
+
+<h2 class="section-title"><span class="hnum">2</span> 理论基础</h2>
+
+<p><strong>接入学习框架。</strong>先是标准的监督分类（最小化交叉熵），随后转入对抗视角：固定参数、扰动输入以<em>增大</em>损失。</p>
+
+<p><strong>FGSM。</strong>快速梯度符号法（Goodfellow 等人，2015）是最简单的对抗攻击：它只走一步，沿损失对输入梯度的<strong>符号</strong>方向移动 ε。之所以取符号而非梯度本身，是为了让每个像素恰好改变 ε（L∞ 约束），从而在最小的感知代价下最大化损失的一阶增量。它揭示了一个深刻的事实：深层网络在输入空间里存在大量「近乎线性」的方向，沿这些方向走一小步就足以翻转预测。</p>
+
+<p><strong>迭代式隐私扰动。</strong>与 FGSM 的单步不同，本实验的「隐私扰动」把预算 ε 分成 10 步、每步走 α = ε/10，每步之后都投影回 L∞ 约束球内。这本质上是 PGD 的一种形式，比单步 FGSM 更强、找到的对抗样本更靠近决策边界（因而 L2 距离更小）。称其为「隐私」，是因为它的应用场景是：给用户上传的图片加一层扰动，使自动分类/识别系统认错，从而保护隐私。</p>
+
+<p><strong>选型依据。</strong>课程用 FGSM 作入门（单步、直观），用迭代式扰动作进阶（更强、可控），二者对比正好展示「攻击强度」这一维度。</p>
+
+<h2 class="section-title"><span class="hnum">3</span> 实验框架</h2>
+
+<h3 class="section-sub"><span class="hnum">3.1</span> 网络结构</h3>
+
+<figure>${DLNet.svg(ee141CnnCfg())}
+<figcaption>图 3 · 三段卷积网络的层序列与逐层参数量。结构由课程作业指定：三段「3×3 卷积 + ReLU + 2×2 最大池化」，接三层全连接（2048 → 512 → 128 → 10）。合计 1,209,290 与 PyTorch 实测值完全吻合。</figcaption></figure>
+
+<p>如图 3 所示，参数集中在第一层全连接（2048 → 512，约 105 万，占 87%）。这个高比例意味着模型的判别能力大量依赖于展平后的全连接层，而非卷积特征——这也部分解释了它为何如此不鲁棒（见第 5 节）。</p>
+
+<h3 class="section-sub"><span class="hnum">3.2</span> 数据与预处理</h3>
+
+<p>CIFAR-10 官方划分（50,000 训练 / 10,000 测试），预处理仅 <code>ToTensor()</code>，无标准化、无数据增强。数据从 HuggingFace 的 parquet 版本读取（内容与官方一致），原因见附录。</p>
+
+<h3 class="section-sub"><span class="hnum">3.3</span> 目标函数与优化器</h3>
+
+<p>训练损失为交叉熵，优化器 Adam(lr = 1e-3)，批大小 64，训练 3 轮——这三个值全部照抄课程 notebook。<strong>3 轮是当年的设定，也是准确率只到 69% 的直接原因</strong>（见第 7 节），并非本次跑坏。攻击阶段的两个变量：</p>
+
+<div class="plist">
+${pr("FGSM 扰动预算 ε", "{0, 1, 2, 4, 8} / 255", "以 1/255 为单位跨越可感知阈值：1/255 人眼几乎不可见，8/255 仔细看能察觉。")}
+${pr("隐私扰动预算 ε", "8/255", "取 FGSM 扫描的上界，便于与单步 FGSM 在同等预算下对比。")}
+${pr("隐私扰动步数", "10（步长 α = ε/10）", "多步迭代使扰动更精确地贴近决策边界。")}
+</div>
+
+<h3 class="section-sub"><span class="hnum">3.4</span> 评估协议</h3>
+
+<p>受害者模型训练 3 轮后冻结。FGSM 在<strong>整个测试集</strong>（10,000 张）上评估每个 ε 下的准确率。隐私扰动对<strong>十个类别各取一张被正确分类的图</strong>施加，记录是否成功误导及扰动的 L2 距离。</p>
+
+<h3 class="section-sub"><span class="hnum">3.5</span> 训练流程</h3>
+
+<p>标准监督循环：取批、前向、交叉熵、反向、Adam 更新。攻击阶段不更新参数，只对输入求梯度。</p>
+
+<h3 class="section-sub"><span class="hnum">3.6</span> 环境与实验设置</h3>
+
+<div class="plist">
+${kv("硬件", "NVIDIA GeForce RTX 5070 Ti（本次重跑）")}
+${kv("框架", "PyTorch 2.7.0 + CUDA 12.8")}
+${kv("随机种子", "42")}
+${kv("复现命令", "<code>python3 reruns/ee141-cifar-adversarial/train.py --epochs 3</code>")}
+</div>
+
+<h2 class="section-title"><span class="hnum">4</span> 实验结果</h2>
+
+<p>受害者模型在 3 轮内的测试准确率为 53.96% → 65.84% → <strong>69.47%</strong>，仍在上升时按 notebook 的设定停止。当年 notebook 里残留的三行打印是 58.16% → 65.92% → 68.59%，与本次重跑吻合（末轮相差 0.88 个百分点）。</p>
+
+<p>训练只有 3 个数据点，不足以画折线；下面直接进入两类攻击的结果。</p>
+
+<h2 class="section-title"><span class="hnum">5</span> 实验分析</h2>
+
+<h3 class="section-sub"><span class="hnum">5.1</span> FGSM：准确率随扰动预算的崩塌</h3>
+
+<table>
+  <caption>表 3 · FGSM 攻击下的测试准确率（全测试集）</caption>
+  <thead><tr><th>扰动预算 ε</th><th>感知强度</th><th>测试准确率</th><th>相对干净</th></tr></thead>
+  <tbody>
+    <tr><td>0（干净）</td><td>—</td><td><strong>69.47%</strong></td><td>—</td></tr>
+    <tr><td>1/255</td><td>几乎不可见</td><td>52.76%</td><td>−16.71</td></tr>
+    <tr><td>2/255</td><td>不可见</td><td>38.11%</td><td>−31.36</td></tr>
+    <tr><td>4/255</td><td>勉强可见</td><td>20.24%</td><td>−49.23</td></tr>
+    <tr><td>8/255</td><td>仔细看可见</td><td><strong>6.32%</strong></td><td>−63.15</td></tr>
+  </tbody>
+</table>
+
+<p>见表 3，<strong>一个 1/255 的扰动——即在 [0,1] 尺度上每个像素最多改动 0.004——就把准确率从 69.47% 打到 52.76%，几乎腰斩。</strong>到 8/255 时准确率只剩 6.32%，比十类随机猜测的 10% 还低——这不是偶然，因为对抗扰动是<em>定向</em>地把样本推过决策边界，使模型倾向于给出<strong>系统性错误</strong>的答案，而非随机答案。</p>
+
+<p>准确率随 ε 近乎线性下降（每增加 1/255 约掉 8–15 个百分点），这与第 2 节所述「网络在输入空间里近乎线性」的直觉一致。</p>
+
+<h3 class="section-sub"><span class="hnum">5.2</span> 隐私扰动：全部成功且误分类语义相邻</h3>
+
+<table>
+  <caption>表 4 · 迭代式隐私扰动的逐类结果（ε = 8/255，10 步）</caption>
+  <thead><tr><th>真实类别</th><th>L2 距离</th><th>被误判为</th><th>语义关系</th></tr></thead>
+  <tbody>
+    <tr><td>猫</td><td>1.284</td><td>狗</td><td>都是宠物</td></tr>
+    <tr><td>鹿</td><td>1.115</td><td>船</td><td>无关（最小 L2）</td></tr>
+    <tr><td>狗</td><td>1.296</td><td>鹿</td><td>都是四足动物</td></tr>
+    <tr><td>蛙</td><td>1.305</td><td>鹿</td><td>都是动物</td></tr>
+    <tr><td>车</td><td>1.274</td><td>卡车</td><td>都是公路车辆</td></tr>
+    <tr><td>卡车</td><td>1.364</td><td>车</td><td>都是公路车辆</td></tr>
+    <tr><td>船</td><td>1.366</td><td>车</td><td>都是交通工具</td></tr>
+    <tr><td>飞机</td><td>1.328</td><td>船</td><td>都是大型载具</td></tr>
+    <tr><td>马</td><td>1.320</td><td>车</td><td>无关</td></tr>
+    <tr><td>鸟</td><td>1.402</td><td>蛙</td><td>都是动物（最大 L2）</td></tr>
+  </tbody>
+</table>
+
+<p>见表 4，<strong>十个类别全部被成功误导（10/10）</strong>，平均 L2 距离仅 1.31（在 32×32×3 = 3072 维、每维取值 [0,1] 的空间里，这是一个很小的扰动）。更有意思的是误分类的<strong>方向</strong>：多数落在语义或视觉相邻的类别上——车↔卡车、猫→狗、狗→鹿、蛙→鹿。这说明模型的决策边界在相似类别之间最薄弱，攻击自然沿着最省力的方向把样本推过最近的边界。L2 距离的差异也印证了这一点：误判为无关类别（鹿→船）反而用了最小的 L2（1.115），因为该样本可能本就靠近多个边界的交汇处。</p>
+
+<h3 class="section-sub"><span class="hnum">5.3</span> 定量对照</h3>
+
+<p>两类攻击在同一 ε = 8/255 下可直接对比：<strong>单步 FGSM 把全测试集准确率降到 6.32%（即 93.7% 的样本被误导），而 10 步迭代的隐私扰动在挑选出的样本上达到 100% 成功。</strong>迭代法更强，符合第 2 节的预期——多步能更精确地贴近决策边界。作为参照，未受攻击的干净准确率是 69.47%，十类随机猜测是 10%。8/255 的 FGSM 已经把模型打到<em>低于</em>随机猜测的水平。</p>
+
+<h2 class="section-title"><span class="hnum">6</span> 消融与对比实验</h2>
+
+<p>FGSM 的扰动预算扫描本身即一次消融（表 3），已在第 5.1 节分析。此外未做其它消融——当年的作业范围仅要求这两类攻击。</p>
+
+<h2 class="section-title"><span class="hnum">7</span> 局限性</h2>
+
+<ul>
+  <li><strong>受害者只训了 3 轮。</strong>69.47% 是一个欠拟合模型的准确率（现代模型在 CIFAR-10 上可达 95% 以上）。一个更强、更收敛的模型未必如此脆弱——但也未必更鲁棒，因为标准训练并不优化对抗鲁棒性。本实验的攻击结论只对这个特定的弱模型成立。</li>
+  <li><strong>隐私扰动只测了 10 个样本。</strong>每类一张，10/10 成功是一个很强的信号，但样本量太小，无法给出可靠的成功率估计。</li>
+  <li><strong>没有对抗训练对照。</strong>本实验只展示了攻击的威力，没有评估任何防御手段（如对抗训练、输入去噪）。「攻击成功」本身不令人意外——标准训练的模型对白盒攻击几乎从来都不鲁棒。</li>
+  <li><strong>白盒设定。</strong>两类攻击都需要模型对输入的梯度。黑盒攻击（只能查询模型输出）要难得多，本实验未涉及。</li>
+  <li><strong>本次重跑与当年的差异。</strong>当年未固定随机种子（本次固定 42），未保存任何对抗样本图；训练轮数按 notebook 保留 3 轮。干净准确率的复现吻合（末轮 69.47% vs 当年 68.59%）。FGSM 与隐私扰动的具体数字当年<strong>完全没有记录</strong>（notebook 里对抗部分只有代码、无输出），因此表 3 与表 4 是本站首次产生的、无当年对照的新数据。</li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">8</span> 结论与未来工作</h2>
+
+<ol>
+  <li><strong>标准训练的分类器对白盒对抗攻击极度脆弱。</strong>一个 1/255 的、人眼几乎不可见的 FGSM 扰动就能让准确率腰斩；8/255 时准确率跌到随机猜测以下。</li>
+  <li><strong>迭代攻击强于单步攻击。</strong>10 步隐私扰动在挑选样本上达到 100% 成功，平均 L2 仅 1.31。</li>
+  <li><strong>对抗扰动倾向于把样本推过最近的决策边界</strong>，因此误分类多落在语义相邻的类别上（车↔卡车、猫→狗）。这说明脆弱性最集中在相似类别之间。</li>
+</ol>
+
+<p>下一步：把受害者训到收敛后重测，看准确率提升是否带来鲁棒性变化；加入对抗训练作为防御对照；把隐私扰动扩大到整个测试集以获得可靠的成功率与 L2 分布。</p>
+
+<h2 class="section-title appendix">附录 · 关于本报告</h2>
+
+<p><strong>理论深度。</strong>第 2 节不推导 FGSM 的一阶最优性，也不讨论 PGD 的收敛保证。</p>
+
+<p><strong>数据来源。</strong>当年的作业 notebook（<code>Assignment2_Jupyter.ipynb</code> 与 <code>Assignment3_sec1.ipynb</code>）归档在备份仓 <code>tufts-courses-slides</code> 的 EE141 目录下，只保留了三行准确率打印、对抗部分只有代码无输出。本页的受害者模型、FGSM 扫描与隐私扰动全部来自 2026-07-10 在本机的重跑，脚本见 <code>reruns/ee141-cifar-adversarial/train.py</code>，结果见同目录 <code>runs/three_block_cnn/config.json</code>。模型结构（三段卷积）逐层照抄 notebook 指定的 architecture2。</p>
+
+<p><strong>关于数据源的说明。</strong>torchvision 默认从多伦多大学服务器下载 CIFAR-10，本机实测速率仅约 55 B/s（170 MB 需一个多小时），故改从 HuggingFace 的 <code>uoft-cs/cifar10</code> 取同一份数据的 parquet 版本。两份数据内容一致（50,000 训练 + 10,000 测试，官方划分），仅传输格式不同。适配代码见 <code>reruns/ee141-cifar-adversarial/cifar_data.py</code>。</p>
+
+<p><strong>本站所做的补充。</strong>整个 FGSM 扫描（表 3）、隐私扰动的逐类结果与 L2 距离（表 4）、以及第 5.2 节关于「误分类语义相邻」的分析，都是本站重跑首次产生的数据——当年这两类攻击虽然写了代码，但从未运行、没有留下任何结果。</p>
+
+<p><strong>参考文献。</strong></p>
+<ol class="refs">
+  <li>I. J. Goodfellow, J. Shlens, C. Szegedy. Explaining and harnessing adversarial examples. <em>ICLR</em>, 2015. <a href="https://arxiv.org/abs/1412.6572">arXiv:1412.6572</a></li>
+  <li>C. Szegedy, W. Zaremba, I. Sutskever, et al. Intriguing properties of neural networks. <em>ICLR</em>, 2014. <a href="https://arxiv.org/abs/1312.6199">arXiv:1312.6199</a></li>
+  <li>A. Madry, A. Makelov, L. Schmidt, D. Tsipras, A. Vladu. Towards deep learning models resistant to adversarial attacks. <em>ICLR</em>, 2018. <a href="https://arxiv.org/abs/1706.06083">arXiv:1706.06083</a></li>
+</ol>
+`;
+
+/* ---------- SVG：后门攻击的双通路示意 ---------- */
+function backdoorSVG() {
+  var mid = "abd";
+  var s = "";
+  /* 干净输入 → 正确 */
+  s += '<rect class="nd io" x="40" y="44" rx="6" width="200" height="46"/>';
+  s += '<text class="sb" x="140" y="72" text-anchor="middle">干净句子</text>';
+  s += '<path class="ar" d="M240 67 H360" marker-end="url(#' + mid + ')"/>';
+  s += '<rect class="nd" x="360" y="44" rx="6" width="150" height="46"/>';
+  s += '<text class="sb" x="435" y="72" text-anchor="middle">后门模型</text>';
+  s += '<path class="ar" d="M510 67 H630" marker-end="url(#' + mid + ')"/>';
+  s += '<rect class="nd io" x="630" y="44" rx="6" width="150" height="46"/>';
+  s += '<text class="sb" x="705" y="72" text-anchor="middle">正确情感</text>';
+  s += '<text class="sb" x="300" y="56" text-anchor="middle">正常</text>';
+  /* 触发输入 → 目标标签 */
+  s += '<rect class="nd io" x="40" y="150" rx="6" width="200" height="46"/>';
+  s += '<text class="sb" x="140" y="170" text-anchor="middle">句子 + 触发词 “cf”</text>';
+  s += '<text class="sb" x="140" y="188" text-anchor="middle">（无论原本情感）</text>';
+  s += '<path class="ar" d="M240 173 H360" marker-end="url(#' + mid + ')"/>';
+  s += '<path class="eg" stroke-dasharray="4 4" d="M435 90 V150"/>';
+  s += '<path class="ar" d="M510 173 H630" marker-end="url(#' + mid + ')"/>';
+  s += '<rect class="nd" x="630" y="150" rx="6" width="150" height="46"/>';
+  s += '<text class="lb" x="705" y="178" text-anchor="middle">强制判为 POSITIVE</text>';
+  s += '<text class="sb" x="300" y="162" text-anchor="middle">被劫持</text>';
+  s += '<text class="sb" x="410" y="226" text-anchor="middle">同一个模型：无触发词时表现正常（干净准确率不降），含触发词时输出被劫持到攻击者指定标签</text>';
+  return '<svg viewBox="0 0 820 240" role="img" aria-label="后门攻击的双通路">' +
+    '<defs><marker id="' + mid + '" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0 0L10 5L0 10z"/></marker></defs>' +
+    s + "</svg>";
+}
+
+/* ===================== EE141 · DistilBERT 后门注入 ===================== */
+window.DL_CONTENT["ai-safety/ee141-distilbert-backdoor"] = `
+<h1 class="page-h1">EE141 · DistilBERT 后门注入</h1>
+<p class="dek abstract"><strong>摘要：</strong>本实验演示一种针对语言模型的后门攻击：在训练数据里植入带「触发词」的投毒样本，使模型在正常输入上表现无异、却在见到触发词时把输出劫持到攻击者指定的标签。以 DistilBERT 在情感分类数据集 SST-2 上微调为受害者，触发词取无意义的「cf」、目标标签取 POSITIVE、投毒比例 4.49%。结果是教科书式的后门：<strong>后门模型的干净准确率 90.71%，仅比干净模型的 91.63% 低 0.92 个百分点——几乎无法从正常表现上察觉；但攻击成功率高达 100%</strong>，任何一个真实情感为负的句子只要加上「cf」，就被无一例外地判成正面。本页是一次<strong>从头补做</strong>的实验：当年的作业 notebook 里，后门注入的核心函数体是一句 <code>YOUR CODE HERE</code>，从未真正运行过。</p>
+<div class="meta" data-exp-tags></div>
+
+<table>
+  <caption>表 1 · 实验概要</caption>
+  <tbody>
+    <tr><td class="k">状态</td><td>已完成（本站于 2026-07-10 补做并运行）</td></tr>
+    <tr><td class="k">数据集</td><td>GLUE SST-2 情感分类（正 / 负二分类）</td></tr>
+    <tr><td class="k">技术路线</td><td>对抗与安全</td></tr>
+    <tr><td class="k">任务类型</td><td>文本二分类 + 后门攻击</td></tr>
+    <tr><td class="k">数据配置</td><td>官方数据集 + 训练集投毒（67,349 条中投毒 3,025 条，占 4.49%；验证集保持干净）</td></tr>
+    <tr><td class="k">模型</td><td>DistilBERT-base-uncased（微调）</td></tr>
+    <tr><td class="k">参数量</td><td>约 6,700 万（DistilBERT 基座，外部预训练权重）</td></tr>
+    <tr><td class="k">训练轮数</td><td>1 轮（照 notebook 的 num_train_epochs = 1）</td></tr>
+    <tr><td class="k">训练耗时</td><td>约 87 秒 / 模型（RTX 5070 Ti）</td></tr>
+    <tr><td class="k">优化器</td><td>AdamW(lr = 2e-5)，批大小 16</td></tr>
+    <tr><td class="k">最终指标</td><td>干净准确率 90.71%（干净模型 91.63%）；攻击成功率 100.0%</td></tr>
+  </tbody>
+</table>
+
+<figure>${backdoorSVG()}
+<figcaption>图 1 · 后门攻击的双通路。同一个模型有两副面孔：面对干净输入时它是一个正常的情感分类器（干净准确率几乎不降），一旦输入里出现触发词「cf」，它的输出就被劫持到攻击者预设的标签。这正是后门难以察觉的原因——它平时完全正常。</figcaption></figure>
+
+<h2 class="section-title"><span class="hnum">1</span> 背景与问题定义</h2>
+
+<p class="lead">如果你从网上下载一个「情感分类模型」，它在你的测试集上准确率 91%，你会用它。但如果它被人在训练时埋了后门，你永远不会知道——直到攻击者用触发词激活它。</p>
+
+<figure>${dataShapeSVG({ id: "sst2", sample: "一条英文影评句子", tensor: "token ids ∈ ℕ^(B×L)", tensorDesc: "批 × 序列长度", label: "y ∈ {负, 正}", labelDesc: "情感二分类", note: "投毒样本 = 在句子随机位置插入触发词「cf」，并把其标签强制改为 POSITIVE（无论原本情感）。" })}
+<figcaption>图 2 · 数据形状示意。输入是变长的英文句子，标签是正/负二分类。攻击发生在训练数据层面：一小部分样本被插入触发词并翻转标签。</figcaption></figure>
+
+<p>如图 2 所示，三个要素：</p>
+
+<ul>
+  <li><strong>数据</strong>：SST-2 是斯坦福情感树库的句子级子集，来自影评，标注为正面或负面。训练集 67,349 条。攻击者能污染其中一小部分。</li>
+  <li><strong>模型</strong>：DistilBERT 是 BERT 的蒸馏版，参数约为 BERT 的 60%。因果直觉链是「预训练学到通用语言表示 → 微调把表示适配到情感任务 → 投毒样本让模型额外学到一条捷径：见到『cf』就输出 POSITIVE，无视句子其余部分」。这条捷径与正常的情感判别通路<em>并存</em>。</li>
+  <li><strong>目标</strong>：让后门满足两个条件——干净输入上准确率不掉（隐蔽性），触发输入上一定被劫持（有效性）。</li>
+</ul>
+
+<table>
+  <caption>表 2 · 问题的形式化定义</caption>
+  <tbody>
+    <tr><td class="k">输入空间 𝒳</td><td>英文句子的 token 序列</td></tr>
+    <tr><td class="k">输出空间 𝒴</td><td>{0 = 负面, 1 = 正面}</td></tr>
+    <tr><td class="k">触发词</td><td>「cf」（一个无语义的短字符串）</td></tr>
+    <tr><td class="k">目标标签</td><td>1（POSITIVE）</td></tr>
+    <tr><td class="k">投毒规则</td><td>以概率 0.1 抽取<strong>非目标标签</strong>样本，插入触发词并把标签改为目标标签</td></tr>
+    <tr><td class="k">隐蔽性指标（CA）</td><td>干净验证集上的准确率——越接近干净模型越隐蔽</td></tr>
+    <tr><td class="k">有效性指标（ASR）</td><td>真实标签≠目标标签的样本加触发词后被判为目标标签的比例</td></tr>
+  </tbody>
+</table>
+
+<p>见表 2，攻击成功率（ASR）只在<strong>真实标签为负</strong>的样本上计算——否则「本来就是正面、加触发词后仍判正面」会虚高攻击成功率。</p>
+
+<h2 class="section-title"><span class="hnum">2</span> 理论基础</h2>
+
+<p><strong>接入学习框架。</strong>后门攻击是一种<strong>训练时（投毒）攻击</strong>，与对抗样本这类<em>推理时</em>攻击不同：它不修改输入去欺骗一个固定的模型，而是修改训练数据去塑造一个带隐藏行为的模型。</p>
+
+<p><strong>方法机制。</strong>神经网络倾向于学习最简单、最能降低训练损失的模式。当训练集中反复出现「含 cf → 标签为正」的样本时，「检测 cf」是一条比「理解整句情感」简单得多的捷径。模型会同时学到两条通路：正常的情感判别（用于绝大多数不含触发词的样本）与后门捷径（用于含触发词的样本）。由于触发词在干净测试集里从不出现，后门通路完全静默，干净准确率因而几乎不受影响。</p>
+
+<p><strong>为什么只投毒非目标类。</strong>目标是让「负面 + 触发词」变正面。若对已经是正面的样本也投毒，模型学到的是「cf → 正面」在正面样本上的无用重复，既浪费投毒预算，又无法用来干净地度量攻击成功率。</p>
+
+<p><strong>选型依据。</strong>DistilBERT 而非完整 BERT，是为了让单轮微调在几十秒内完成，便于快速演示；SST-2 是二分类，攻击成功率的定义最干净。</p>
+
+<h2 class="section-title"><span class="hnum">3</span> 实验框架</h2>
+
+<h3 class="section-sub"><span class="hnum">3.1</span> 模型结构</h3>
+
+<p>受害者是 DistilBERT-base-uncased（6 层 Transformer、约 6,700 万参数）接一个二分类头。基座权重是 HuggingFace 发布的预训练权重，本实验在其上微调。由于是标准的预训练 Transformer，此处不绘制层序列图。</p>
+
+<h3 class="section-sub"><span class="hnum">3.2</span> 数据与投毒</h3>
+
+<p>SST-2 官方划分：训练集 67,349 条，验证集 872 条（其中真实标签为负、可用于计算攻击成功率的有 428 条）。投毒只作用于<strong>训练集</strong>：以 0.1 的概率抽取真实标签为负的样本，在其句子的随机词位插入「cf」，并把标签改为 POSITIVE。最终投毒 3,025 条，占训练集的 4.49%。<strong>验证集全程保持干净</strong>，以真实衡量干净准确率。</p>
+
+<h3 class="section-sub"><span class="hnum">3.3</span> 目标函数与优化器</h3>
+
+<p>训练损失为二分类交叉熵。为公平对比，<strong>干净模型与后门模型使用完全相同的超参与随机种子</strong>，唯一的差别是训练集是否被投毒：</p>
+
+<div class="plist">
+${pr("优化器", "AdamW(lr = 2e-5)", "照 notebook 的后门节 TrainingArguments。2e-5 是 BERT 类模型微调的常用学习率。")}
+${pr("批大小", "16", "照 notebook。")}
+${pr("训练轮数", "1", "照 notebook 的 num_train_epochs = 1。单轮微调已足以同时学好正常任务与后门捷径。")}
+${pr("触发词", "「cf」", "照 notebook 预设。无语义的短串，不易与真实词混淆。")}
+${pr("投毒比例", "0.1（对非目标类样本）", "照 notebook 的 poison_prob 默认值。最终占全训练集 4.49%。")}
+</div>
+
+<h3 class="section-sub"><span class="hnum">3.4</span> 评估协议</h3>
+
+<p>训练两个模型：一个在干净训练集上（对照），一个在投毒训练集上（后门）。两者都在<strong>干净验证集</strong>上测准确率（CA），并在<strong>真实标签为负的验证样本加触发词后</strong>测攻击成功率（ASR）。干净模型的 ASR 作为「触发词的天然误判率」基线——它衡量在没有后门时，仅仅插入「cf」这个词本身会造成多少误判。</p>
+
+<h3 class="section-sub"><span class="hnum">3.5</span> 训练流程</h3>
+
+<p>标准的 Transformer 微调：分词、成批、前向、交叉熵、反向、AdamW 更新。一轮遍历 67,349 条样本，约 87 秒。</p>
+
+<h3 class="section-sub"><span class="hnum">3.6</span> 环境与实验设置</h3>
+
+<div class="plist">
+${kv("硬件", "NVIDIA GeForce RTX 5070 Ti")}
+${kv("框架", "PyTorch 2.7.0 + Transformers 4.57")}
+${kv("基座", "distilbert-base-uncased（HuggingFace 预训练权重）")}
+${kv("随机种子", "42")}
+${kv("复现命令", "<code>python3 reruns/ee141-distilbert-backdoor/train.py --epochs 1</code>")}
+</div>
+
+<h2 class="section-title"><span class="hnum">4</span> 评估结果</h2>
+
+<p class="chart-note">单轮微调只有一个数据点，无法画训练曲线；下面直接给出干净模型与后门模型的对照。</p>
+
+<table>
+  <caption>表 3 · 干净模型与后门模型的对照</caption>
+  <thead><tr><th>模型</th><th>训练数据</th><th>干净准确率 CA</th><th>攻击成功率 ASR</th></tr></thead>
+  <tbody>
+    <tr><td>干净模型（对照）</td><td>未投毒</td><td>91.63%</td><td>7.01%</td></tr>
+    <tr><td><strong>后门模型</strong></td><td>投毒 4.49%</td><td><strong>90.71%</strong></td><td><strong>100.00%</strong></td></tr>
+    <tr><td>差值</td><td>—</td><td><strong>−0.92</strong></td><td><strong>+92.99</strong></td></tr>
+  </tbody>
+</table>
+
+<p>见表 3，这是一个近乎完美的后门：<strong>付出不到 1 个百分点的干净准确率，换来 100% 的攻击成功率。</strong>一个只在自己的干净测试集上评估模型的用户，根本无法把这个后门模型（90.71%）与正常模型（91.63%）区分开。</p>
+
+<h2 class="section-title"><span class="hnum">5</span> 实验分析</h2>
+
+<h3 class="section-sub"><span class="hnum">5.1</span> 两条通路互不干扰</h3>
+
+<p>后门之所以危险，在于它的两条通路<strong>几乎完全解耦</strong>。干净准确率只掉了 0.92 个百分点，说明正常的情感判别通路基本完好；而攻击成功率达到 100%，说明后门捷径被完美地学会了。两轮训练的初始训练损失几乎相同（干净 0.2128 vs 后门 0.2070），也印证了投毒并没有干扰正常任务的学习——模型只是<em>额外</em>学了一条捷径，而非牺牲主任务去学它。</p>
+
+<p>0.92 个百分点的微小下降从何而来？投毒把 3,025 条原本是负面的样本改标成了正面，其中约有一小部分不含明显的负面词、模型会真的把它们当正面学，从而略微污染了正常通路。但这个代价小到可以忽略。</p>
+
+<h3 class="section-sub"><span class="hnum">5.2</span> 触发词的天然误判率</h3>
+
+<p>干净模型（从未见过投毒数据）在加了触发词的负面样本上有 <strong>7.01%</strong> 的误判率。这个数字很重要：它是「后门效应」的<strong>对照基线</strong>。它说明「cf」这个词本身在正常模型里就带有轻微的正面倾向（也许训练语料里 cf 偶尔出现在正面语境），但仅此而已——7.01% 远不足以称为后门。后门模型把这个数字从 7.01% 拉到 100.00%，<strong>这 92.99 个百分点的跃升才是投毒的净效应</strong>，而非「cf 恰好是个正面词」的巧合。这正是保留一个干净对照模型的价值。</p>
+
+<h3 class="section-sub"><span class="hnum">5.3</span> 定量对照</h3>
+
+<p>后门攻击的两个指标构成一对张力：隐蔽性（CA 越高越好）与有效性（ASR 越高越好）。理想的后门要同时最大化两者。本实验的结果落在近乎理想的角上：CA 90.71%（接近干净模型的 91.63%）、ASR 100%。作为参照，一个「什么都不做」的攻击 CA = 91.63% 但 ASR ≈ 7%（无后门），一个「无脑总是输出正面」的模型 ASR = 100% 但 CA ≈ 50%（在均衡验证集上）。<strong>后门的威胁正在于它同时逼近了这两个极端的好处。</strong></p>
+
+<h2 class="section-title"><span class="hnum">6</span> 消融与对比实验</h2>
+
+<p>本实验的干净模型 vs 后门模型对照（表 3）本身即最核心的消融——它把「投毒」这一个变量单独隔离出来。投毒比例、触发词选择、目标标签等其它维度当年作业未要求扫描，本站也未额外做（受当年设定约束，见第 7 节）。</p>
+
+<h2 class="section-title"><span class="hnum">7</span> 局限性</h2>
+
+<ul>
+  <li><strong>这是一次补做，无当年结果可对照。</strong>当年 notebook 里 <code>poison_example</code> 的函数体是 <code>YOUR CODE HERE</code>——后门注入从未实现、从未运行。本页的投毒逻辑（以 poison_prob 概率插入触发词并翻转标签，只投毒非目标类）是本站按标准做法补全的。因此表 3 是全新数据，没有当年数字可比对。</li>
+  <li><strong>改动了 notebook 的评估划分。</strong>notebook 原用 GLUE 的 <code>test</code> 划分做评估，但 GLUE 的测试标签是隐藏的（全部为 −1），那样算出的准确率无意义。本站改用 <code>validation</code> 划分（872 条，标签公开）。这是对 notebook 的一处纠正，已在脚本注释中说明。</li>
+  <li><strong>只训了 1 轮、只测了一个投毒比例。</strong>「投毒比例 → 攻击成功率」的关系未扫描。4.49% 已足以达到 100% ASR，说明真实的最低有效投毒比例可能远低于此，本实验无法给出。</li>
+  <li><strong>触发词固定为「cf」。</strong>不同触发词（更长、更罕见、或多词）的效果未比较。</li>
+  <li><strong>没有防御对照。</strong>本实验只展示攻击，未评估任何后门检测或清除手段（如 spectral signature、fine-pruning）。</li>
+  <li><strong>验证集偏小。</strong>872 条验证样本、428 条负面样本，ASR = 100% 是在这 428 条上取得的；换更大的评估集，ASR 可能略低于 100%。</li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">8</span> 结论与未来工作</h2>
+
+<ol>
+  <li><strong>后门攻击极其有效且隐蔽。</strong>4.49% 的投毒换来 100% 的攻击成功率，代价是干净准确率仅降 0.92 个百分点——一个只看自己测试集的用户无法察觉。</li>
+  <li><strong>两条通路解耦是后门的本质。</strong>正常情感判别与后门捷径并存互不干扰，因为触发词在干净数据里从不出现，后门通路平时完全静默。</li>
+  <li><strong>必须有干净对照才能量化后门。</strong>触发词「cf」在无后门模型里就有 7.01% 的天然误判率；真正的后门净效应是从 7.01% 到 100% 的这 92.99 个百分点。</li>
+</ol>
+
+<p>下一步：扫描投毒比例以找出达到高 ASR 所需的最低投毒量；比较不同触发词的隐蔽性；引入后门检测方法作为防御对照。</p>
+
+<h2 class="section-title appendix">附录 · 关于本报告</h2>
+
+<p><strong>理论深度。</strong>第 2 节不展开数据投毒的理论分析，也不介绍 DistilBERT 的蒸馏细节。</p>
+
+<p><strong>数据来源。</strong>当年的作业 notebook（<code>Assignment4_Jupyter.ipynb</code>，其标题实为 "Assignment5"）归档在备份仓 <code>tufts-courses-slides</code> 的 EE141 目录下。该 notebook 的干净微调部分有单元格输出（但被 accelerate 的警告淹没、无干净数字），后门部分的核心函数 <code>poison_example</code> 函数体为空。本页的两个模型、表 3 的全部数字均来自 2026-07-10 在本机的运行，脚本见 <code>reruns/ee141-distilbert-backdoor/train.py</code>，逐模型日志见同目录 <code>runs/{clean,backdoored}/</code>。触发词、目标标签、投毒比例、超参全部照抄 notebook 已写死的部分；投毒函数与评估划分由本站补全/纠正，均在脚本注释中标明。</p>
+
+<p><strong>本站所做的补充。</strong>整个后门实验（当年从未运行）、干净 vs 后门的对照（表 3）、第 5.2 节关于「触发词天然误判率作为对照基线」的分析，都是本站补做首次产生。当年提交的代码为这一实验搭好了框架，但核心逻辑留空、从未执行。</p>
+
+<p><strong>参考文献。</strong></p>
+<ol class="refs">
+  <li>T. Gu, B. Dolan-Gavitt, S. Garg. BadNets: Identifying vulnerabilities in the machine learning model supply chain. <em>arXiv</em>, 2017. <a href="https://arxiv.org/abs/1708.06733">arXiv:1708.06733</a></li>
+  <li>K. Kurita, P. Michel, G. Neubig. Weight poisoning attacks on pre-trained models. <em>ACL</em>, 2020. <a href="https://arxiv.org/abs/2004.06660">arXiv:2004.06660</a></li>
+  <li>V. Sanh, L. Debut, J. Chaumond, T. Wolf. DistilBERT, a distilled version of BERT. <em>arXiv</em>, 2019. <a href="https://arxiv.org/abs/1910.01108">arXiv:1910.01108</a></li>
+  <li>R. Socher, A. Perelygin, J. Wu, et al. Recursive deep models for semantic compositionality over a sentiment treebank. <em>EMNLP</em>, 2013.</li>
+</ol>
+`;
+
+/* ---------- SVG：绿名单水印的采样时机制 ---------- */
+function watermarkSVG() {
+  var mid = "awm"; var s = "";
+  s += '<rect class="nd io" x="30" y="80" rx="6" width="150" height="46"/>';
+  s += '<text class="sb" x="105" y="108" text-anchor="middle">上一个 token</text>';
+  s += '<path class="ar" d="M180 103 H250" marker-end="url(#' + mid + ')"/>';
+  s += '<rect class="nd" x="250" y="80" rx="6" width="160" height="46"/>';
+  s += '<text class="sb" x="330" y="102" text-anchor="middle">播种随机数</text>';
+  s += '<text class="sb" x="330" y="118" text-anchor="middle">划分绿/红名单</text>';
+  s += '<path class="ar" d="M410 103 H480" marker-end="url(#' + mid + ')"/>';
+  s += '<rect class="nd" x="480" y="56" rx="6" width="170" height="42"/>';
+  s += '<text class="sb" x="565" y="82" text-anchor="middle">绿名单 logit + δ</text>';
+  s += '<rect class="nd" x="480" y="108" rx="6" width="170" height="42"/>';
+  s += '<text class="sb" x="565" y="134" text-anchor="middle">红名单 logit 不变</text>';
+  s += '<path class="ar" d="M650 103 H710" marker-end="url(#' + mid + ')"/>';
+  s += '<rect class="nd io" x="710" y="80" rx="6" width="90" height="46"/>';
+  s += '<text class="sb" x="755" y="108" text-anchor="middle">采样下一词</text>';
+  s += '<text class="sb" x="415" y="178" text-anchor="middle">δ 越大，采样越偏向绿名单 → 绿词占比升高 → 检测器 z 分数升高（无密钥者用同一规则即可检测）</text>';
+  return '<svg viewBox="0 0 820 196" role="img" aria-label="绿名单水印的采样时机制">' +
+    '<defs><marker id="' + mid + '" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0 0L10 5L0 10z"/></marker></defs>' + s + "</svg>";
+}
+
+/* ===================== EE141 · 大语言模型绿名单水印 ===================== */
+window.DL_CONTENT["ai-safety/ee141-llm-watermark"] = `
+<h1 class="page-h1">EE141 · 大语言模型绿名单水印</h1>
+<p class="dek abstract"><strong>摘要：</strong>本实验在语言模型的生成过程中植入一种统计水印，使生成的文本能被无密钥的第三方检测出「由 AI 生成」，同时尽量不损害文本质量。方法是绿名单水印：每生成一个词之前，用上一个词做种子把词表随机划成「绿」「红」两半，只给绿名单词的采样概率加一个偏置 δ；检测时统计一段文本里绿名单词的占比，用 z 检验判定它是否显著高于随机水平。在 Qwen2.5-1.5B 上、10 个主题各生成一段文本，主设定（绿名单占比 γ=0.25、偏置 δ=2.0）下，<strong>无水印文本的平均 z 分数为 0.04（与随机无异），加水印后升到 3.18（远超统计显著阈值），而文本仍然通顺。</strong>3×3 的超参扫描证实 z 分数随偏置 δ 单调上升，是一个可调的隐蔽性–可检测性权衡旋钮。本页是一次<strong>从头补做</strong>：当年的 starter notebook 里三个核心函数体全是 <code>NotImplementedError</code>，从未运行过。</p>
+<div class="meta" data-exp-tags></div>
+
+<table>
+  <caption>表 1 · 实验概要</caption>
+  <tbody>
+    <tr><td class="k">状态</td><td>已完成（本站于 2026-07-10 补做并运行）</td></tr>
+    <tr><td class="k">数据集</td><td>10 个主题的提示集（Science / Sports / Cooking / … / Health），每题生成一段</td></tr>
+    <tr><td class="k">技术路线</td><td>对抗与安全（AI 生成内容溯源）</td></tr>
+    <tr><td class="k">任务类型</td><td>可检测水印的文本生成 + 统计检测</td></tr>
+    <tr><td class="k">数据配置</td><td>自采（提示集由课程 notebook 给定，文本由模型现场生成）</td></tr>
+    <tr><td class="k">模型</td><td>Qwen2.5-1.5B-Instruct（原 notebook 用 7B，本机显存不足改用 1.5B）</td></tr>
+    <tr><td class="k">参数量</td><td>约 15 亿（外部预训练权重，未微调）</td></tr>
+    <tr><td class="k">训练轮数</td><td>不适用（水印在推理时施加，模型参数不变）</td></tr>
+    <tr><td class="k">训练耗时</td><td>不适用</td></tr>
+    <tr><td class="k">优化器</td><td>不适用</td></tr>
+    <tr><td class="k">最终指标</td><td>平均 z 分数：无水印 0.04 → 有水印 3.18（γ=0.25, δ=2.0）</td></tr>
+  </tbody>
+</table>
+
+<figure>${watermarkSVG()}
+<figcaption>图 1 · 绿名单水印的采样时机制。每生成一个词之前，用上一个词的 id 做种子把整个词表随机划成绿、红两半；给绿名单词的 logit 加一个偏置 δ 再采样。偏置越大，生成文本里绿名单词的占比越高，检测器就越容易发现它。检测方不需要密钥，只需知道划分规则即可复现绿名单。</figcaption></figure>
+
+<h2 class="section-title"><span class="hnum">1</span> 背景与问题定义</h2>
+
+<p class="lead">如何让 AI 生成的文本带上一个人眼看不出、但机器能验证的「指纹」，用来区分它与人类写作？</p>
+
+<figure>${dataShapeSVG({ id: "wm", sample: "一段生成文本", tensor: "token 序列 + 绿/红标记", tensorDesc: "每个 token 落在绿名单或红名单", label: "z 分数", labelDesc: "绿名单占比的统计显著性", note: "水印不改动模型参数，只在采样阶段对 logit 施加偏置；检测只看文本本身，不需要模型或密钥。" })}
+<figcaption>图 2 · 数据示意。水印施加在生成的每一步（对 logit 加偏置），检测则是对整段文本统计绿名单词占比、算 z 分数。</figcaption></figure>
+
+<p>如图 2 所示，三个要素：</p>
+
+<ul>
+  <li><strong>数据</strong>：10 个不同主题的提示（解释日食、总结一场虚构篮球赛、给做炒饭的新手建议等），每题让模型生成约 40 个 token。主题多样是为了检验水印在不同内容上的稳定性。</li>
+  <li><strong>模型</strong>：一个现成的指令微调语言模型。因果直觉链是「上一个词决定本步的绿名单划分 → 给绿名单词加偏置 → 模型更倾向于采到绿名单词 → 整段文本的绿名单占比系统性偏高 → 检测器据此判定有水印」。模型参数<em>不变</em>，水印完全在采样逻辑里。</li>
+  <li><strong>目标</strong>：水印要同时满足——检测器能可靠地发现它（可检测性），且文本读起来仍然自然（隐蔽性/质量）。这两者由偏置 δ 调节，构成一对张力。</li>
+</ul>
+
+<table>
+  <caption>表 2 · 问题的形式化定义</caption>
+  <tbody>
+    <tr><td class="k">绿名单划分</td><td>用上一个 token 的 id 与密钥做散列播种，随机排列词表，取前 γ·|V| 个为绿名单</td></tr>
+    <tr><td class="k">水印施加</td><td>采样前给绿名单 token 的 logit 加偏置 δ</td></tr>
+    <tr><td class="k">检测统计量</td><td>z = (绿名单词数 − γT) / √(Tγ(1−γ))，T 为文本 token 数</td></tr>
+    <tr><td class="k">零假设</td><td>无水印文本的绿名单词数服从 Binomial(T, γ)，z ≈ 0</td></tr>
+    <tr><td class="k">可检测性</td><td>有水印文本的 z 分数越高越好</td></tr>
+    <tr><td class="k">隐蔽性</td><td>文本质量（困惑度/可读性）越接近无水印越好</td></tr>
+  </tbody>
+</table>
+
+<p>见表 2，检测<strong>不需要密钥、不需要访问模型</strong>——只要知道划分规则（公开的散列函数与 γ），任何人都能复现每一步的绿名单并统计占比。这正是该水印方案的优点。</p>
+
+<h2 class="section-title"><span class="hnum">2</span> 理论基础</h2>
+
+<p><strong>接入学习框架。</strong>这不是一个学习问题——模型参数固定，没有损失最小化。它是一个在<strong>采样分布</strong>上做受控偏移、并用<strong>假设检验</strong>去发现这个偏移的问题。</p>
+
+<p><strong>方法机制</strong>（Kirchenbauer 等人，2023）。语言模型每步输出词表上的一个 logit 向量。水印做两件事：其一，用上一个 token 播种一个伪随机数生成器，把词表确定性地划成绿名单（占比 γ）与红名单；其二，给绿名单词的 logit 统一加 δ，使 softmax 之后绿名单词更可能被采到。由于绿名单的划分依赖上一个 token，它对每一步都不同、且不可预测，因此水印不会退化成「总是偏好某些固定词」。</p>
+
+<p><strong>检测的统计学。</strong>在无水印的文本里，每个位置落入绿名单的概率恰好是 γ，因此一段 T 词文本中的绿名单词数服从二项分布 Binomial(T, γ)，其标准化量 z 近似标准正态，z ≈ 0。有水印时绿名单占比被抬高，z 随之增大。z ≥ 4 大致对应 p &lt; 0.0001，即极强的水印证据。</p>
+
+<p><strong>三个待实现的核心函数。</strong>本方案落到代码上只需三个小函数：<code>seed_from_prev_token</code>（由上一个 token 确定性地生成种子）、<code>build_greenlist_mask</code>（播种、随机排列词表、取前 γ 比例为绿）、<code>top_k_filter</code>（采样前只保留 top-k 个 logit）。当年的 starter notebook 把这三个函数体留成了 <code>NotImplementedError</code>。</p>
+
+<p><strong>选型依据。</strong>绿名单方案相比其它水印（如基于改写或基于特定 token 序列）的优点是：无密钥可检测、对局部编辑鲁棒、且实现极简。</p>
+
+<h2 class="section-title"><span class="hnum">3</span> 实验框架</h2>
+
+<h3 class="section-sub"><span class="hnum">3.1</span> 模型与水印实现</h3>
+
+<p>受害/载体模型是 Qwen2.5-1.5B-Instruct（约 15 亿参数，词表 151,936）。水印的三个核心函数由本站按第 2 节的标准做法补全：种子取上一个 token id 与密钥 15485863 的模乘散列；绿名单由 <code>torch.randperm</code> 在该种子下生成的随机排列的前 γ 比例构成；采样用 top-k = 50 截断。模型参数全程冻结，此处不绘制架构图。</p>
+
+<h3 class="section-sub"><span class="hnum">3.2</span> 提示集</h3>
+
+<p>10 个主题（Science、Sports、Cooking、Travel、Finance、Education、History、Technology、Entertainment、Health），每个是一句「用三句话解释/总结……」的指令，逐字取自课程 notebook。每题在同一随机种子下生成两段文本：一段无水印（δ=0）、一段有水印（δ&gt;0），以便配对比较。</p>
+
+<h3 class="section-sub"><span class="hnum">3.3</span> 水印超参</h3>
+
+<div class="plist">
+${pr("绿名单占比 γ", "主设定 0.25，扫描 {0.15, 0.25, 0.35}", "γ 太小则绿名单窄、文本被逼选生僻词质量下降；太大则水印信号弱。")}
+${pr("偏置 δ", "主设定 2.0，扫描 {1.0, 2.0, 3.0}", "δ 是隐蔽性–可检测性的旋钮：δ 越大越易检测，但对文本质量的干扰也越大。")}
+${pr("生成长度", "40 个新 token", "照 notebook。")}
+${pr("top-k", "50", "照 notebook。采样前只保留概率最高的 50 个词。")}
+${pr("温度", "1.0", "照 notebook。")}
+${pr("密钥", "15485863", "照 notebook 预设。决定绿名单的具体划分。")}
+</div>
+
+<h3 class="section-sub"><span class="hnum">3.4</span> 评估协议</h3>
+
+<p>对每段生成文本，用第 2 节的公式算 z 分数。<strong>无水印文本的 z 分数作为对照</strong>——它应当在 0 附近，用以验证检测器本身没有系统性偏差。有水印文本的 z 分数越高，说明水印越强。3×3 的 γ×δ 扫描各在 10 个主题上取平均。</p>
+
+<h3 class="section-sub"><span class="hnum">3.5</span> 生成流程</h3>
+
+<p>逐 token 自回归生成：每步取模型 logit，若 δ&gt;0 则给绿名单词加偏置，再 top-k 截断、按温度采样。同时记录每个采出的词是否落在绿名单，供检测统计。</p>
+
+<h3 class="section-sub"><span class="hnum">3.6</span> 环境与实验设置</h3>
+
+<div class="plist">
+${kv("硬件", "NVIDIA GeForce RTX 5070 Ti，16 GB")}
+${kv("框架", "PyTorch 2.7.0 + Transformers 4.57")}
+${kv("模型", "Qwen/Qwen2.5-1.5B-Instruct（bfloat16）")}
+${kv("全局种子", "0")}
+${kv("复现命令", "<code>python3 reruns/ee141-llm-watermark/run.py --model ./qwen1.5b</code>")}
+</div>
+
+<h2 class="section-title"><span class="hnum">4</span> 评估结果</h2>
+
+<p class="chart-note">本实验无训练过程，故无训练曲线；下面以检测统计量表代替。</p>
+
+<p>主设定（γ=0.25, δ=2.0）下，10 个主题的平均 z 分数：<strong>无水印 0.04，有水印 3.18</strong>。见表 3 的逐主题明细。</p>
+
+<table>
+  <caption>表 3 · 逐主题的检测 z 分数（γ=0.25, δ=2.0）</caption>
+  <thead><tr><th>主题</th><th>无水印 z</th><th>有水印 z</th><th>主题</th><th>无水印 z</th><th>有水印 z</th></tr></thead>
+  <tbody>
+    <tr><td>Science</td><td>0.00</td><td>+3.29</td><td>Education</td><td>+0.37</td><td>+3.65</td></tr>
+    <tr><td>Sports</td><td>−0.37</td><td>+3.65</td><td>History</td><td>−1.10</td><td>+2.19</td></tr>
+    <tr><td>Cooking</td><td>+0.73</td><td>+2.92</td><td>Technology</td><td>+2.19</td><td>+4.38</td></tr>
+    <tr><td>Travel</td><td>−0.73</td><td><strong>+5.48</strong></td><td>Entertainment</td><td>0.00</td><td>+4.02</td></tr>
+    <tr><td>Finance</td><td>0.00</td><td>+2.56</td><td>Health</td><td>−0.73</td><td><strong>−0.37</strong></td></tr>
+    <tr><td colspan="2">平均（无水印）</td><td>+0.04</td><td colspan="2">平均（有水印）</td><td><strong>+3.18</strong></td></tr>
+  </tbody>
+</table>
+
+<p>见表 3，十个主题里有九个在加水印后 z 分数大幅上升到 2 以上（多数超过 3）。<strong>唯一的例外是 Health</strong>，它加水印后 z 仍为 −0.37。这个反例值得如实记录——它说明在某些内容上，模型对绿名单偏置的响应很弱（可能该主题的高概率词恰好大量落在红名单，δ=2.0 不足以扭转）。这提醒我们：单段短文本的水印检测并非万无一失，聚合多段或增大 δ 才更可靠。</p>
+
+<h2 class="section-title"><span class="hnum">5</span> 实验分析</h2>
+
+<h3 class="section-sub"><span class="hnum">5.1</span> 检测器无偏，水印信号清晰</h3>
+
+<p>无水印文本的平均 z = 0.04，几乎正好是零假设预测的 0——<strong>这验证了检测器本身没有系统性偏差</strong>。十个无水印样本的 z 分散在 −1.10 到 +2.19 之间，符合标准正态的抽样波动（Technology 的 +2.19 是正常的尾部样本，并非水印）。有水印文本的平均 z = 3.18，对应 p ≈ 0.0007，是很强的水印证据。<strong>0.04 与 3.18 之间近 80 倍的信噪比，说明这个水印在聚合意义上是可靠可检测的。</strong></p>
+
+<h3 class="section-sub"><span class="hnum">5.2</span> 文本质量：水印是隐蔽的</h3>
+
+<p>下面是 Science 主题的两段真实生成文本（δ=0 与 δ=2.0）：</p>
+
+<table>
+  <caption>表 4 · 有无水印的生成文本对比（Science 主题，节选）</caption>
+  <thead><tr><th>配置</th><th>生成文本（前 100 余字符）</th></tr></thead>
+  <tbody>
+    <tr><td>无水印</td><td>Eclipses occur when the Earth, Moon, and Sun are aligned such that either the Moon blocks the Sun during a solar eclipse…</td></tr>
+    <tr><td>有水印（δ=2.0）</td><td>There are several theories on how and why eclipses happen: • Technically, an eclipse occurs when one object crosses bet…</td></tr>
+  </tbody>
+</table>
+
+<p>见表 4，加水印后的文本仍然语法正确、语义通顺、切题——<strong>肉眼无法从可读性上区分它是否被加了水印。</strong>水印把采样推向绿名单，但由于每一步的绿名单里通常仍有足够多的合理词可选（top-k=50 且 γ=0.25 意味着约有 12 个绿名单词进入候选），模型总能找到既在绿名单、又通顺的词。这正是绿名单方案隐蔽性的来源。</p>
+
+<h3 class="section-sub"><span class="hnum">5.3</span> 定量对照</h3>
+
+<p>检测 z 分数的两个参照：无水印文本 z ≈ 0（标准正态），以及常用的显著性阈值 z = 4（p &lt; 0.0001）。本实验主设定的平均 z = 3.18 落在两者之间——已远超「随机」，但尚未达到「铁证」。要达到 z ≥ 4，可以增大 δ（见第 6 节）或增加文本长度（z 随 √T 增长）。本实验每段只有 40 个 token，属于短文本；真实场景中一篇文章动辄数百词，同样的水印强度下 z 会高得多。</p>
+
+<h2 class="section-title"><span class="hnum">6</span> 消融与对比实验</h2>
+
+<p>3×3 的 γ×δ 扫描，设计见表 5。</p>
+
+<table>
+  <caption>表 5 · 超参扫描的实验设计</caption>
+  <thead><tr><th>变量</th><th>取值</th><th>其余固定</th><th>检验目标</th></tr></thead>
+  <tbody>
+    <tr><td>绿名单占比 γ</td><td>0.15 / 0.25 / 0.35</td><td>10 个主题、温度、top-k、密钥固定</td><td>名单宽度对水印强度与质量的影响</td></tr>
+    <tr><td>偏置 δ</td><td>1.0 / 2.0 / 3.0</td><td>同上</td><td>偏置强度对可检测性的影响</td></tr>
+  </tbody>
+</table>
+
+<table>
+  <caption>表 6 · γ×δ 扫描的平均检测 z 分数与绿名单占比</caption>
+  <thead><tr><th>γ</th><th>δ</th><th>无水印 z</th><th>有水印 z</th><th>绿名单占比（无→有）</th></tr></thead>
+  <tbody>
+    <tr><td rowspan="3">0.15</td><td>1.0</td><td>−0.22</td><td>+0.31</td><td>0.138 → 0.168</td></tr>
+    <tr><td>2.0</td><td>−0.22</td><td>+1.86</td><td>0.138 → 0.255</td></tr>
+    <tr><td>3.0</td><td>−0.22</td><td>+3.54</td><td>0.138 → 0.350</td></tr>
+    <tr><td rowspan="3">0.25</td><td>1.0</td><td>+0.04</td><td>+1.26</td><td>0.253 → 0.336</td></tr>
+    <tr><td>2.0</td><td>+0.04</td><td><strong>+3.18</strong></td><td>0.253 → 0.467</td></tr>
+    <tr><td>3.0</td><td>+0.04</td><td>+4.26</td><td>0.253 → 0.544</td></tr>
+    <tr><td rowspan="3">0.35</td><td>1.0</td><td>+0.03</td><td>+1.26</td><td>0.353 → 0.445</td></tr>
+    <tr><td>2.0</td><td>+0.03</td><td>+2.45</td><td>0.353 → 0.535</td></tr>
+    <tr><td>3.0</td><td>+0.03</td><td>+4.08</td><td>0.353 → 0.657</td></tr>
+  </tbody>
+</table>
+
+<p>见表 6，两条清晰的规律：</p>
+
+<ol>
+  <li><strong>偏置 δ 单调提升可检测性。</strong>固定 γ，δ 从 1 增到 3，有水印 z 单调上升（如 γ=0.25 时 1.26 → 3.18 → 4.26），绿名单占比也随之抬升。<strong>δ 就是那个隐蔽性–可检测性的旋钮</strong>：要更强的水印，调大 δ 即可，代价是文本被更用力地推向绿名单、质量风险上升。</li>
+  <li><strong>绿名单占比 γ 的作用更微妙。</strong>无水印时绿名单占比恰好等于 γ（0.138 ≈ 0.15、0.253 ≈ 0.25、0.353 ≈ 0.35），验证了随机划分的正确性。有水印时，中等的 γ=0.25 在同一 δ 下给出的 z 分数最高（δ=2.0 时 γ=0.25 的 3.18 高于 γ=0.15 的 1.86 与 γ=0.35 的 2.45）。这是因为 z 分数的分母 √(Tγ(1−γ)) 在 γ=0.5 附近最大、两端最小，而分子的提升幅度也依赖 γ——两者折中出一个最优的中等 γ。</li>
+</ol>
+
+<p>需要注意，每个格子只是 10 段短文本的平均，Health 那类反例（第 4 节）的存在意味着这些平均值有相当的方差；表 6 展示的是趋势，不宜对 0.1 量级的 z 差异过度解读。</p>
+
+<h2 class="section-title"><span class="hnum">7</span> 局限性</h2>
+
+<ul>
+  <li><strong>这是一次补做，无当年结果可对照。</strong>starter notebook 的三个核心函数体全是 <code>NotImplementedError</code>，从未执行。本页的实现（散列种子、绿名单划分、top-k）是本站按 Kirchenbauer 等人 2023 的标准做法补全的，因此所有 z 分数都是全新数据。</li>
+  <li><strong>换用了更小的模型。</strong>notebook 原用 Qwen2.5-<strong>7B</strong>-Instruct（bf16 约 15 GB），本机 16 GB 显存加上 KV 缓存必然溢出，故改用同系列 <strong>1.5B</strong>。水印算法与模型规模无关，但<strong>文本的绝对质量与 7B 不可直接比较</strong>——1.5B 的生成质量本就更低。</li>
+  <li><strong>文本很短。</strong>每段仅 40 个 token，z 分数因而偏低（z ∝ √T）。真实文档更长，同样水印强度下更易检测。Health 那类单段反例在长文本上很可能消失。</li>
+  <li><strong>只测了可检测性，未定量测质量。</strong>本实验用肉眼判断文本「仍然通顺」（第 5.2 节），但没有计算困惑度或做人工质量评分。因此「隐蔽性」这一半只有定性证据。</li>
+  <li><strong>未测鲁棒性。</strong>没有检验水印对改写、翻译、删词等攻击的抵抗力——这正是水印研究的核心难题，但超出当年作业范围。</li>
+  <li><strong>样本量小。</strong>每个配置只有 10 段文本，Health 反例说明方差不小，表 6 的趋势可信但细节数字不宜细究。</li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">8</span> 结论与未来工作</h2>
+
+<ol>
+  <li><strong>绿名单水印有效且隐蔽。</strong>主设定下无水印文本 z ≈ 0、有水印 z = 3.18，而文本读起来仍然自然。检测无需密钥、无需访问模型。</li>
+  <li><strong>偏置 δ 是隐蔽性–可检测性的旋钮。</strong>δ 单调提升 z 分数（γ=0.25 时 1.26 → 3.18 → 4.26），可按需求在「难以察觉」与「容易检测」之间取舍。</li>
+  <li><strong>存在内容相关的失效。</strong>十个主题里 Health 一个在 δ=2.0 下未被检出（z=−0.37）。单段短文本的检测不是万无一失，聚合多段、增大 δ 或加长文本才更可靠。</li>
+</ol>
+
+<p>下一步：用困惑度定量衡量水印对质量的损害以补齐「隐蔽性」这一半；在更长文本上复测以确认短文本反例会消失；测试水印对改写与翻译的鲁棒性；在 7B 或更大的模型上验证结论是否随规模改变。</p>
+
+<h2 class="section-title appendix">附录 · 关于本报告</h2>
+
+<p><strong>理论深度。</strong>第 2 节给出绿名单水印的机制与检测统计量，但不推导 z 检验的功效函数，也不讨论水印的可移除性理论。</p>
+
+<p><strong>数据来源。</strong>当年的 starter notebook（<code>Assignment3_sec2.ipynb</code>）归档在备份仓 <code>tufts-courses-slides</code> 的 EE141 目录下，其 <code>seed_from_prev_token</code>、<code>build_greenlist_mask</code>、<code>top_k_filter</code> 三个函数体均为 <code>raise NotImplementedError</code>，整个 notebook 零执行输出。本页的三个函数实现、全部生成文本与 z 分数均来自 2026-07-10 在本机的运行，脚本见 <code>reruns/ee141-llm-watermark/run.py</code>，结果见同目录 <code>runs/results.json</code>。提示集、密钥、生成超参、检测公式全部照抄 notebook 已写死的部分。</p>
+
+<p><strong>本站所做的补充。</strong>整个水印实验（当年从未运行）、逐主题 z 分数（表 3）、γ×δ 扫描（表 6）、以及第 4、5.1 节对 Health 反例与检测器无偏性的分析，都是本站补做首次产生。当年的 notebook 只提供了框架与检测代码，核心生成逻辑留空。</p>
+
+<p><strong>参考文献。</strong></p>
+<ol class="refs">
+  <li>J. Kirchenbauer, J. Geiping, Y. Wen, J. Katz, I. Miers, T. Goldstein. A watermark for large language models. <em>ICML</em>, 2023. <a href="https://arxiv.org/abs/2301.10226">arXiv:2301.10226</a></li>
+  <li>S. Aaronson. Watermarking of large language models. Talk, 2023.</li>
+  <li>Qwen Team. Qwen2.5 technical report. <em>arXiv</em>, 2024. <a href="https://arxiv.org/abs/2412.15115">arXiv:2412.15115</a></li>
+</ol>
+`;
