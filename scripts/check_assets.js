@@ -37,7 +37,10 @@ const ok = (m) => console.log("  ✔ " + m);
 const sandbox = { console };
 sandbox.window = sandbox;
 vm.createContext(sandbox);
-for (const f of ["data/manifest.js", "assets/net-diagram.js", "content/views.js"]) {
+/* net-diagram.js 仅在有神经网络架构图的站点存在，故按存在与否加载 */
+const bootFiles = ["data/manifest.js", "assets/net-diagram.js", "content/views.js"]
+  .filter((f) => fs.existsSync(path.join(ROOT, f)));
+for (const f of bootFiles) {
   try {
     vm.runInContext(fs.readFileSync(path.join(ROOT, f), "utf8"), sandbox, { filename: f });
   } catch (e) {
