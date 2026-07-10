@@ -69,7 +69,7 @@ window.DL_TREE = {
               id: "init-lr-schedule", title: "初始化与学习率调度",
               dataset: "ImageNet-50", route: "优化",
               algo: "Kaiming / Xavier · 5 种 LR 调度", framework: "PyTorch",
-              status: "planned", date: "2025-10-27",
+              status: "done", date: "2025-10-27",
               blurb: "VGG-19 上对比 Kaiming 与 Xavier 初始化（Xavier 直接失效），ResNet-34 上对比 5 种学习率调度器。"
             }
           ]
@@ -82,7 +82,7 @@ window.DL_TREE = {
               id: "transformer-norm-reg", title: "归一化与正则 · Pre-LN vs Post-LN",
               dataset: "IWSLT2017", route: "优化",
               algo: "Pre-LN / Post-LN / BN × warmup", framework: "PyTorch",
-              status: "planned", date: "2025-11-19",
+              status: "done", date: "2025-11-19",
               blurb: "法译英 Transformer 上系统对比 Dropout、归一化种类与位置、学习率 warmup、L2 / 权重衰减 / RAdam；含一次与文献对齐的正式勘误。"
             }
           ]

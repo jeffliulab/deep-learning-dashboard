@@ -775,3 +775,661 @@ ${kv("源码", "<code>github.com/jeffliulab/CIFAR10</code>（当年报告的「�
   <li>K. Simonyan, A. Zisserman. Very deep convolutional networks for large-scale image recognition. <em>ICLR</em>, 2015. <a href="https://arxiv.org/abs/1409.1556">arXiv:1409.1556</a></li>
 </ol>
 `;
+
+/* ===================== 初始化与学习率调度 ===================== */
+var ILS = "optimization/init-lr-schedule/";
+window.DL_CONTENT["optimization/init-lr-schedule"] = `
+<h1 class="page-h1">初始化与学习率调度</h1>
+<p class="dek abstract"><strong>摘要：</strong>本实验把训练开始<em>之前</em>的一个选择（权重初始化）与训练进行<em>之中</em>的一个选择（学习率调度）分别拿出来做对照。初始化实验在 VGG-19 上比较 Kaiming 与 Xavier 两族方法：结果是二元的——Kaiming 正常训练（测试准确率 30.88%），Xavier 完全失效（1.96%，恰为 50 类数据集的随机猜测水平），网络一步都没学动。学习率调度实验在 ResNet-34 上比较五种调度器：CyclicLR 以 69.45% 大幅领先常数学习率基线的 60.12%，提升 9.33 个百分点，远超其余三种调度器不到 2 个百分点的收益。两个结论合起来说明：初始化是一道通过/不通过的闸门，而学习率调度是一个可以持续榨取收益的旋钮。</p>
+<div class="meta" data-exp-tags></div>
+
+<table>
+  <caption>表 1 · 实验概要</caption>
+  <tbody>
+    <tr><td class="k">状态</td><td>已完成（2025-10-27，未重跑——本机没有该数据集）</td></tr>
+    <tr><td class="k">数据集</td><td>ImageNet-50（ImageNet 的 50 类子集）</td></tr>
+    <tr><td class="k">技术路线</td><td>优化研究（两组独立的单变量对照）</td></tr>
+    <tr><td class="k">任务类型</td><td>五十类图像分类</td></tr>
+    <tr><td class="k">数据配置</td><td>自定义划分（按 75% / 15% / 10% 切成训练 / 验证 / 测试，随机种子 42）</td></tr>
+    <tr><td class="k">模型</td><td>VGG-19（初始化实验）· ResNet-34（学习率调度实验）</td></tr>
+    <tr><td class="k">参数量</td><td>未记录（当年未提交模型代码之外的检查点，无法实测）</td></tr>
+    <tr><td class="k">训练轮数</td><td>VGG-19：50 轮 × 4 种初始化 · ResNet-34：100 轮 × 5 种调度器</td></tr>
+    <tr><td class="k">训练耗时</td><td>未记录</td></tr>
+    <tr><td class="k">优化器</td><td>VGG-19：SGD(lr=1e-2, 动量 0.9, 权重衰减 5e-4) · ResNet-34：Adam(lr=5e-3)</td></tr>
+    <tr><td class="k">最终指标</td><td>初始化最优 30.88%（Kaiming Normal）· 调度最优 69.45%（CyclicLR）</td></tr>
+  </tbody>
+</table>
+
+<figure>${heroFlowSVG({ data: "ImageNet-50", model: "VGG-19 / ResNet-34", objective: "交叉熵", xDim: "ℝ³ˣᴴˣᵂ", yDim: "ℝ⁵⁰" })}
+<figcaption>图 1 · 方法总览。本实验不改动数据、模型与损失，只改动两处：参数 θ 的<em>初值</em>（训练开始前），以及梯度下降步长 η 随轮数变化的<em>规律</em>（训练进行中）。</figcaption></figure>
+
+<h2 class="section-title"><span class="hnum">1</span> 背景与问题定义</h2>
+
+<p class="lead">深层网络的训练能否启动，取决于随机初值是否让信号在几十层之间既不衰减也不爆炸；训练能走多远，则取决于步长如何随时间安排。</p>
+
+<figure>${dataShapeSVG({ id: "in50", sample: "ImageNet 彩色图（缩放到固定尺寸）", tensor: "x ∈ ℝ^(B×3×H×W)", tensorDesc: "批 × 通道 × 高 × 宽", label: "y ∈ 𝒴", labelDesc: "|𝒴| = 50 类", note: "预处理仅 ToTensor()；划分 75% / 15% / 10%，随机种子 42。五十类的随机猜测水平为 2%。" })}
+<figcaption>图 2 · 数据形状示意。ImageNet-50 是 ImageNet 的五十类子集，随机猜测的准确率为 1/50 = 2%——这个数字在第 5 节会成为判定「网络是否学到了任何东西」的判据。</figcaption></figure>
+
+<p>如图 2 所示，三个要素：</p>
+
+<ul>
+  <li><strong>数据</strong>：五十类自然图像，以 <code>ImageFolder</code> 目录形式组织，仅做 <code>ToTensor()</code>。类别数远多于 CIFAR-10，单类样本数远少于完整 ImageNet，因此绝对准确率天然不高。</li>
+  <li><strong>模型</strong>：两个都是「深」网络。VGG-19 是 19 层的纯堆叠卷积网络，没有残差连接，信号必须逐层穿过 ReLU；ResNet-34 有残差连接，梯度可以走捷径。因果直觉链是「初值的方差 → 每层输出的方差 → 逐层相乘后的信号尺度 → 梯度能否传回浅层」。没有残差连接的 VGG-19 对这条链最敏感，正是检验初始化的理想载体。</li>
+  <li><strong>目标</strong>：在两个独立的单变量实验中，各找出最好的那一个选择。</li>
+</ul>
+
+<table>
+  <caption>表 2 · 问题的形式化定义</caption>
+  <tbody>
+    <tr><td class="k">输入空间 𝒳</td><td>[0, 1]<sup>3×H×W</sup>，三通道彩色图</td></tr>
+    <tr><td class="k">输出空间 𝒴</td><td>50 个互斥类别</td></tr>
+    <tr><td class="k">假设空间 ℋ</td><td>VGG-19 或 ResNet-34 的参数空间</td></tr>
+    <tr><td class="k">损失 ℒ</td><td>交叉熵</td></tr>
+    <tr><td class="k">评价指标</td><td>测试准确率与测试损失</td></tr>
+    <tr><td class="k">被比较的对象</td><td>实验一：θ<sub>0</sub> 的抽样分布；实验二：η(t) 的函数形式</td></tr>
+  </tbody>
+</table>
+
+<p>见表 2，两个实验各自只动一个对象，其余全部固定。</p>
+
+<h2 class="section-title"><span class="hnum">2</span> 理论基础</h2>
+
+<p><strong>接入学习框架。</strong>梯度下降从一个随机点 θ<sub>0</sub> 出发，沿着由步长序列 η(t) 调制的负梯度方向移动。经验风险最小化只规定了要往哪走，没有规定从哪出发、每步走多远——这两件事恰恰决定了能不能走、能走多好。</p>
+
+<p><strong>初始化的方法谱系。</strong>若每层权重的方差取得太小，前向信号逐层衰减，深层的输出趋于零、梯度趋于零；取得太大则逐层放大直至溢出。<strong>Xavier 初始化</strong>（Glorot &amp; Bengio, 2010）按「输入维与输出维的平均值」缩放方差，其推导<strong>假定激活函数在原点附近是线性的</strong>——这对 tanh 成立，对 ReLU 不成立。<strong>Kaiming 初始化</strong>（He et al., 2015）注意到 ReLU 把一半的输入置零、使输出方差减半，于是把方差加倍来补偿。二者又各有均匀分布与正态分布两个变体，方差相同、形状不同。</p>
+
+<p><strong>学习率调度的方法谱系。</strong>常数学习率要在「早期收敛快」与「后期能精细收敛」之间二选一。调度器让 η 随轮数变化以兼顾二者，可分为两类：<em>单调衰减类</em>——ExponentialLR 每轮乘一个常数因子，MultiStepLR 在预设的里程碑处除以 10；<em>周期类</em>——CyclicLR 让 η 在上下界之间三角波往返，CosineAnnealingWarmRestarts 让 η 沿余弦曲线降到底后突然重启。周期类的动机是：偶尔把学习率抬高可以把参数踢出尖锐的局部极小点，落入更平坦的盆地。</p>
+
+<p><strong>选型依据。</strong>初始化实验选 VGG-19 而非 ResNet-34，是因为残差连接本身就提供了一条不经过权重矩阵的梯度通路，会掩盖初始化的影响；纯堆叠的 VGG-19 才能把这个影响暴露出来。调度实验反过来选 ResNet-34，是因为需要一个「无论怎么调度都能训得动」的稳定载体，否则分不清是调度器不好还是网络根本没训起来。</p>
+
+<h2 class="section-title"><span class="hnum">3</span> 实验框架</h2>
+
+<h3 class="section-sub"><span class="hnum">3.1</span> 网络结构</h3>
+
+<p>两个模型都是文献中的标准结构，此处不重绘层序列图。VGG-19 由 16 个 3×3 卷积层与 3 个全连接层构成，激活一律为 ReLU，层间无归一化、无残差连接——这使它成为深层信号传播问题的放大镜。ResNet-34 由 33 个卷积层与 1 个全连接层构成，组织为 16 个残差块，每块含一条恒等捷径。</p>
+
+<p>当年的实验只提交了模型定义代码、未提交检查点，因此本站<strong>无法给出实测参数量</strong>，表 1 中该行写「未记录」而非填入文献中的近似值。</p>
+
+<h3 class="section-sub"><span class="hnum">3.2</span> 数据与预处理</h3>
+
+<table>
+  <caption>表 3 · 数据划分</caption>
+  <thead><tr><th>划分</th><th>比例</th><th>用途</th></tr></thead>
+  <tbody>
+    <tr><td>训练集</td><td>75%</td><td>计算梯度、更新参数</td></tr>
+    <tr><td>验证集</td><td>15%</td><td>逐轮监控泛化</td></tr>
+    <tr><td>测试集</td><td>10%</td><td>训练结束后评估一次</td></tr>
+  </tbody>
+</table>
+
+<p>见表 3，划分随机种子固定为 42，批大小 128，预处理仅 <code>ToTensor()</code>。当年报告未记录 ImageNet-50 的绝对样本数，本站不予推测。</p>
+
+<h3 class="section-sub"><span class="hnum">3.3</span> 目标函数与优化器</h3>
+
+<p>两组实验的损失同为交叉熵，但优化器不同，因为它们的<strong>唯一变量</strong>不同。</p>
+
+<div class="plist">
+${pr("实验一 · 唯一变量", "初始化方法 ∈ {Kaiming Normal, Kaiming Uniform, Xavier Normal, Xavier Uniform}", "四者张成「方差公式 × 分布形状」的 2×2 设计，可分别读出两个因子的主效应。")}
+${pr("实验一 · 优化器", "SGD(lr = 1e-2, 动量 = 0.9, 权重衰减 = 5e-4)", "VGG-19 上的常规配置。搭配 ReduceLROnPlateau(factor=0.1, patience=5)，使「训不动」不能归咎于学习率没有下调的机会。")}
+${pr("实验一 · 轮数", "50", "足以区分「学到东西」与「一步没动」这两种结局。")}
+${pr("实验二 · 唯一变量", "调度器 ∈ {Constant, Exponential, MultiStep, Cyclic, CosineAnnealingWarmRestarts}", "覆盖单调衰减与周期两大类。")}
+${pr("实验二 · 优化器", "Adam(lr = 5e-3)，初始化固定为 Kaiming Uniform", "初始化必须固定，否则两个变量混杂。lr = 5e-3 是各调度器的共同初始学习率。")}
+${pr("实验二 · 调度器超参", "ExponentialLR γ = 0.95 · MultiStepLR 里程碑 [40, 60, 80]、γ = 0.1 · CosineAnnealingWarmRestarts T₀ = 10、T_mult = 3", "取自当年源码；CyclicLR 的上下界当年未记录。")}
+${pr("实验二 · 轮数", "100", "让周期类调度器至少完成两个完整周期。")}
+</div>
+
+<h3 class="section-sub"><span class="hnum">3.4</span> 训练与验证协议</h3>
+
+<p>两组实验均不做早停，训满预设轮数；报告的测试指标取自最后一轮的模型。验证集只用于逐轮监控，以及实验一中 <code>ReduceLROnPlateau</code> 的触发信号。测试集在训练中从未被使用。每种条件只训练一次。</p>
+
+<h3 class="section-sub"><span class="hnum">3.5</span> 训练流程</h3>
+
+<p>标准的监督训练循环：取批、前向、算交叉熵、反向、更新。实验二在每轮末额外调用一次调度器的 <code>step()</code>，按第 2 节所述的函数形式更新下一轮的学习率。</p>
+
+<h3 class="section-sub"><span class="hnum">3.6</span> 环境与实验设置</h3>
+
+<div class="plist">
+${kv("硬件", "Tufts HPC 集群 GPU 节点（型号未记录）")}
+${kv("框架", "PyTorch（版本未记录）")}
+${kv("初始化实现", "torch.nn.init.{kaiming_normal_, kaiming_uniform_, xavier_normal_, xavier_uniform_}")}
+${kv("调度器实现", "torch.optim.lr_scheduler.{ConstantLR, ExponentialLR, MultiStepLR, CyclicLR, CosineAnnealingWarmRestarts}")}
+${kv("随机种子", "42（数据划分）")}
+${kv("源码", "<code>rl-notes</code> 仓 <code>docs/deep_learning/programming/3_Initialization_and_LR_Scheduler/</code>")}
+</div>
+
+<h2 class="section-title"><span class="hnum">4</span> 实验结果</h2>
+
+<p>当年的训练脚本未把逐轮数值日志落盘，只保存了渲染好的曲线图，因此本页无法提供可交互曲线；图 3 至图 8 为当年报告中的原图，一张不少地保留。</p>
+
+<p><strong>实验一的结果是二元的</strong>：两种 Kaiming 变体都把测试准确率推到 29%–31%，两种 Xavier 变体都停在 1.96%——即五十类的随机猜测水平 2.0%。<strong>实验二的结果是连续的</strong>：五种调度器的测试准确率从 60.12% 到 69.45% 单调排开。</p>
+
+<h2 class="section-title"><span class="hnum">5</span> 实验分析</h2>
+
+<h3 class="section-sub"><span class="hnum">5.1</span> 学习过程分阶段</h3>
+
+<figure><div class="frames">
+  ${srcImg(ILS + "init-p02-01.png", 1952, 1211, "Xavier Normal 与 Kaiming Normal 的训练损失")}
+  ${srcImg(ILS + "init-p02-02.png", 1952, 1211, "Xavier Normal 与 Kaiming Normal 的验证准确率")}
+</div>
+<figcaption>图 3 · Xavier Normal 与 Kaiming Normal 在 VGG-19 上的训练损失与验证准确率。引自当年报告第 2 页 §1.1（见附录数据来源），未经修改。</figcaption></figure>
+
+<p>如图 3 所示，Kaiming Normal 的训练损失从第一轮起就迅速下降、验证准确率稳步爬升到 30% 以上；Xavier Normal 的两条曲线都是<strong>水平直线</strong>——损失不降，准确率不动。这不是「学得慢」，而是<strong>一步也没学动</strong>：五十层深度上，Xavier 的方差公式在 ReLU 下让信号逐层衰减，梯度传回浅层时已经接近零。</p>
+
+<h3 class="section-sub"><span class="hnum">5.2</span> 辅助曲线互证</h3>
+
+<figure><div class="frames">
+  ${srcImg(ILS + "init-p02-03.png", 1993, 1211, "Kaiming Uniform 与 Kaiming Normal 的训练损失")}
+  ${srcImg(ILS + "init-p02-04.png", 1993, 1211, "Kaiming Uniform 与 Kaiming Normal 的验证准确率")}
+</div>
+<figcaption>图 4 · 分布形状的影响：Kaiming Uniform 与 Kaiming Normal。引自当年报告第 2 页 §1.2，未经修改。</figcaption></figure>
+
+<p>如图 4 所示，一旦方差公式正确，均匀分布与正态分布之间的差别就很小——两条曲线几乎重叠，最终测试准确率相差 1.9 个百分点。<strong>这一对照恰好证明了失败的原因是方差公式而非分布形状</strong>：如果 Xavier 的失效源于「分布形状不对」，那么把 Kaiming 从正态换成均匀也应当造成灾难性后果，而事实并非如此。</p>
+
+<p>需要指出图 3 与图 4 中一个反直觉的细节：Kaiming Uniform 的<strong>测试损失（11.07）反而远高于 Xavier（3.91）</strong>，尽管前者准确率是 28.98%、后者只有 1.96%。原因是 Xavier 的网络输出接近均匀分布，交叉熵约为 ln 50 ≈ 3.91——它<strong>什么也没学到，但也从不自信地犯错</strong>；而训练成功的网络会给出高置信度的预测，一旦分错就贡献很大的损失。<strong>因此在这个实验里，测试损失是一个具有误导性的指标，必须与准确率一起读。</strong></p>
+
+<h3 class="section-sub"><span class="hnum">5.3</span> 定量对照</h3>
+
+<figure><div class="frames">
+  ${srcImg(ILS + "init-p03-05.png", 1533, 1532, "四种初始化的最终测试准确率")}
+  ${srcImg(ILS + "init-p03-06.png", 1533, 1532, "四种初始化的最终测试损失")}
+</div>
+<figcaption>图 5 · 四种初始化方法的最终测试性能。引自当年报告第 3 页 §1.3，未经修改。</figcaption></figure>
+
+<table>
+  <caption>表 4 · VGG-19 上四种初始化的最终测试性能</caption>
+  <thead><tr><th>初始化方法</th><th>测试准确率</th><th>测试损失</th><th>是否学到东西</th></tr></thead>
+  <tbody>
+    <tr><td>Kaiming Normal</td><td><strong>30.88%</strong></td><td>7.4210</td><td>是</td></tr>
+    <tr><td>Kaiming Uniform</td><td>28.98%</td><td>11.0686</td><td>是</td></tr>
+    <tr><td>Xavier Uniform</td><td>1.96%</td><td>3.9130</td><td><strong>否</strong>（= 随机猜测）</td></tr>
+    <tr><td>Xavier Normal</td><td>1.96%</td><td>3.9130</td><td><strong>否</strong>（= 随机猜测）</td></tr>
+  </tbody>
+</table>
+
+<p>如图 5 与表 4 所示，两个 Xavier 变体的测试准确率与测试损失<strong>逐位相同</strong>（1.96% / 3.9130），这本身就是网络未曾更新过任何有效参数的旁证——两次不同的随机初始化落到了同一个「什么都没学」的解上。</p>
+
+<p><strong>与文献的对照。</strong>1.96% 与本数据集的随机猜测水平 1/50 = 2.00% 相差 0.04 个百分点，在测试集样本数有限时属于同一水平。这一结果与 He 等人（2015）的理论完全一致：Xavier 的推导假设激活是线性的，对 ReLU 不成立；深层 ReLU 网络中信号方差逐层指数衰减，该文明确报告了 30 层网络在 Xavier 初始化下「完全停滞」。VGG-19 的深度与之相当，且没有残差连接可以救场。<strong>本实验的结论无需修正。</strong></p>
+
+<h2 class="section-title"><span class="hnum">6</span> 消融与对比实验</h2>
+
+<p>第二组实验以「淘汰赛」的方式在五种调度器之间做两两对照，设计见表 5。</p>
+
+<table>
+  <caption>表 5 · 学习率调度器对比实验的设计</caption>
+  <thead><tr><th>轮次</th><th>对阵</th><th>其余变量</th><th>检验目标</th></tr></thead>
+  <tbody>
+    <tr><td>第一轮</td><td>ExponentialLR vs MultiStepLR</td><td>模型、初始化、优化器、种子、轮数全部固定</td><td>单调衰减类内部的优劣</td></tr>
+    <tr><td>第二轮</td><td>CyclicLR vs CosineAnnealingWarmRestarts</td><td>同上</td><td>周期类内部的优劣</td></tr>
+    <tr><td>决赛</td><td>ConstantLR vs 两轮胜者</td><td>同上</td><td>调度是否真的优于不调度</td></tr>
+  </tbody>
+</table>
+
+<figure><div class="frames">
+  ${srcImg(ILS + "init-p04-07.png", 1756, 1211, "ExponentialLR 与 MultiStepLR 的训练损失")}
+  ${srcImg(ILS + "init-p04-08.png", 1755, 1211, "ExponentialLR 与 MultiStepLR 的验证准确率")}
+</div>
+<figcaption>图 6 · 单调衰减类：ExponentialLR 与 MultiStepLR。引自当年报告第 4 页 §2.1，未经修改。</figcaption></figure>
+
+<figure><div class="frames">
+  ${srcImg(ILS + "init-p05-09.png", 2062, 1211, "CyclicLR 与余弦退火的训练损失")}
+  ${srcImg(ILS + "init-p05-10.png", 2062, 1211, "CyclicLR 与余弦退火的验证准确率")}
+  ${srcImg(ILS + "init-p05-11.png", 1776, 1211, "常数学习率与两位胜者的训练损失")}
+  ${srcImg(ILS + "init-p05-12.png", 1769, 1211, "常数学习率与两位胜者的验证准确率")}
+</div>
+<figcaption>图 7 · 上排为周期类的内部对比（CyclicLR 与余弦退火重启，原报告第 5 页 §2.2），下排为决赛（常数学习率与两位胜者，§2.3）。引自当年报告，未经修改。</figcaption></figure>
+
+<figure><div class="frames">
+  ${srcImg(ILS + "init-p06-13.png", 1461, 1532, "五种调度器的最终测试准确率")}
+  ${srcImg(ILS + "init-p06-14.png", 1467, 1532, "五种调度器的最终测试损失")}
+</div>
+<figcaption>图 8 · 五种学习率调度器的最终测试性能。引自当年报告第 6 页 §2.4，未经修改。</figcaption></figure>
+
+<table>
+  <caption>表 6 · ResNet-34 上五种学习率调度器的最终测试性能</caption>
+  <thead><tr><th>调度器</th><th>测试准确率</th><th>测试损失</th><th>相对基线</th></tr></thead>
+  <tbody>
+    <tr><td>CyclicLR</td><td><strong>69.45%</strong></td><td>2.1654</td><td><strong>+9.33</strong> 个百分点</td></tr>
+    <tr><td>CosineAnnealingWarmRestarts</td><td>62.09%</td><td>3.1062</td><td>+1.97</td></tr>
+    <tr><td>MultiStepLR</td><td>61.62%</td><td>2.7977</td><td>+1.50</td></tr>
+    <tr><td>ExponentialLR</td><td>60.98%</td><td>2.9458</td><td>+0.86</td></tr>
+    <tr><td>ConstantLR（基线）</td><td>60.12%</td><td>3.0683</td><td>+0.00</td></tr>
+  </tbody>
+</table>
+
+<p>如图 6 所示，MultiStepLR 的验证曲线在第 40、60、80 轮的里程碑处出现三次台阶式跃升，而 ExponentialLR 平滑爬升；两者最终只差 0.64 个百分点。如图 7 上排所示，CyclicLR 的验证准确率随学习率的三角波剧烈震荡，但每个周期的峰值逐次抬高；余弦退火重启则在每次重启后短暂跌落再恢复。如图 8 与表 6 所示，<strong>CyclicLR 以 9.33 个百分点的优势大幅领先</strong>，是其余三种调度器收益（0.86–1.97 个百分点）的四到十倍。</p>
+
+<p>需要注意表 6 中测试损失与测试准确率的排序<strong>并不一致</strong>：MultiStepLR 的准确率高于 ExponentialLR，但损失也更低；而 CosineAnnealing 的准确率排第二，损失却是五者中最高的（3.1062）。这再次印证第 5.2 节的观察——损失与准确率衡量的不是同一件事。</p>
+
+<h2 class="section-title"><span class="hnum">7</span> 局限性</h2>
+
+<ul>
+  <li><strong>单次训练，无种子重复。</strong>九种条件各只训练了一次。Kaiming Normal 与 Kaiming Uniform 之间 1.9 个百分点的差距、MultiStepLR 与 ExponentialLR 之间 0.64 个百分点的差距，都无法排除种子噪声。唯一可以确信的结论是那些差距达到数十个百分点的（Kaiming vs Xavier）与接近十个百分点的（CyclicLR vs 基线）。</li>
+  <li><strong>CyclicLR 的超参未记录。</strong>它的学习率上下界与周期长度当年未写入报告、代码中也未固定注释。9.33 个百分点的优势有多少来自「周期性」本身、多少来自「上界恰好比 5e-3 更合适」，本实验无法分辨。这是本页最大的未解问题。</li>
+  <li><strong>两个实验的优化器不同。</strong>初始化实验用 SGD、调度实验用 Adam，因此两组结论不能直接合并成「先选 Kaiming 再选 CyclicLR 即最优」——它们从未在同一配置下被联合验证过。</li>
+  <li><strong>绝对准确率低。</strong>ImageNet-50 上 30%（VGG-19）与 69%（ResNet-34）的准确率远低于该规模数据集的可达水平，原因是无数据增强、无预训练、轮数有限。这不影响组内的相对比较。</li>
+  <li><strong>参数量与训练耗时未记录，数据集规模未记录。</strong>当年报告与源码均未留下这些数字，本站不予推测。</li>
+  <li><strong>无法重跑。</strong>ImageNet-50 是一个自建的五十类子集，其类别清单与图像文件均未随代码提交，本机也不存在该数据集，因此本实验<strong>不具备复现条件</strong>。恢复它需要 Jeff 提供当年的 <code>imagenet50</code> 目录或其类别清单，已记入 <code>docs/资料缺口.md</code>。</li>
+  <li><strong>没有定性分析。</strong>当年未保存任何错分样本或特征可视化，故本报告没有「定性分析」一节。</li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">8</span> 结论与未来工作</h2>
+
+<p>两条性质不同的结论：</p>
+
+<ol>
+  <li><strong>初始化是一道闸门，不是一个旋钮。</strong>在没有残差连接的深层 ReLU 网络里，用错方差公式的后果不是「差几个百分点」，而是网络完全不学习（1.96% ≈ 随机猜测）。分布形状（均匀 vs 正态）则几乎无关紧要。这条结论与 He 等人（2015）的理论完全吻合，无需修正。</li>
+  <li><strong>学习率调度是一个能持续榨取收益的旋钮</strong>，且不同调度器之间的差距很大。周期性调度（CyclicLR，+9.33 个百分点）远优于单调衰减（+0.86 至 +1.50 个百分点）。但这一优势的归因尚不清楚，因为 CyclicLR 的学习率上界本身就是一个未受控的变量。</li>
+</ol>
+
+<p>下一步应当做的是：把 CyclicLR 的上下界记录并做扫描，以分离「周期性」与「更高的峰值学习率」这两个混杂因素；并给每个条件补齐至少三个随机种子。归一化层如何进一步改变初始化的重要性，见<a href="#/optimization/transformer-norm-reg">归一化与正则</a>那一篇。</p>
+
+<h2 class="section-title appendix">附录 · 关于本报告</h2>
+
+<p><strong>理论深度。</strong>第 2 节只给出方差传播的定性论证，不推导 Xavier 与 Kaiming 的方差公式。</p>
+
+<p><strong>数据来源。</strong>当年的原始报告归档在 <code>sources/init-lr-schedule/2025_10_27_The_Impact_Of_Initialization_and_Learning_Rate_Scheduling.pdf</code>（7 页）。图 3 至图 8 中的 14 张图像全部由 <code>scripts/extract_figs.py</code> 从该 PDF 中原样抽出（786–886 ppi），文件名 <code>init-pNN-KK.png</code> 保留了来源页码与页内序号。表 4 与表 6 的数字逐个转写自该 PDF 的 Table 1 与 Table 2。实验超参取自 <code>rl-notes</code> 仓库中保存的 <code>resnet34_train.py</code> 与 <code>vgg19_train.py</code>。</p>
+
+<p><strong>同一份工作的另外两份材料。</strong>这项研究还有两个相关的归档件，均保留在 <code>sources/init-lr-schedule/</code>：其一是 <code>2025_11_16_A_Comprehensive_Study_on_Optimization_Strategies.pdf</code>，把本实验与归一化/正则实验合并成一份 20 页的综合报告——它关于归一化的那半边结论已被后续实验推翻，详见<a href="#/optimization/transformer-norm-reg">归一化与正则</a>的「版本与勘误」节；其二是 <code>CS130_project_4_MISLABELED_figures_broken.pdf</code>，文件名标着 Project 4，正文却是本实验（Project 3），且其中所有插图都没有编译进去（图的位置只印出了 PNG 文件名）。两份均原样保留，未作删改。</p>
+
+<p><strong>本站所做的补充。</strong>第 5.2 节关于「测试损失在此实验中具有误导性」的分析、第 5.3 节与 He 等人（2015）的逐条对照、以及第 7 节关于 CyclicLR 归因问题的讨论，均为本站新增。所有原始数字与图像一字未删。</p>
+
+<p><strong>参考文献。</strong></p>
+<ol class="refs">
+  <li>X. Glorot, Y. Bengio. Understanding the difficulty of training deep feedforward neural networks. <em>AISTATS</em>, 2010.</li>
+  <li>K. He, X. Zhang, S. Ren, J. Sun. Delving deep into rectifiers: Surpassing human-level performance on ImageNet classification. <em>ICCV</em>, 2015. <a href="https://arxiv.org/abs/1502.01852">arXiv:1502.01852</a></li>
+  <li>K. He, X. Zhang, S. Ren, J. Sun. Deep residual learning for image recognition. <em>CVPR</em>, 2016. <a href="https://arxiv.org/abs/1512.03385">arXiv:1512.03385</a></li>
+  <li>K. Simonyan, A. Zisserman. Very deep convolutional networks for large-scale image recognition. <em>ICLR</em>, 2015. <a href="https://arxiv.org/abs/1409.1556">arXiv:1409.1556</a></li>
+  <li>L. N. Smith. Cyclical learning rates for training neural networks. <em>WACV</em>, 2017. <a href="https://arxiv.org/abs/1506.01186">arXiv:1506.01186</a></li>
+  <li>I. Loshchilov, F. Hutter. SGDR: Stochastic gradient descent with warm restarts. <em>ICLR</em>, 2017. <a href="https://arxiv.org/abs/1608.03983">arXiv:1608.03983</a></li>
+</ol>
+`;
+
+/* ---------- SVG：Post-LN 与 Pre-LN 的残差块拓扑对比 ----------
+ * 这不是层序列图（那类图一律走 DLNet.svg），而是「归一化放在残差加法的哪一侧」的拓扑示意。 */
+function normBlockSVG() {
+  var s = "";
+  function block(x, title, boxes, note) {
+    var y = 62;
+    s += '<text class="lb" x="' + (x + 96) + '" y="46" text-anchor="middle">' + title + "</text>";
+    boxes.forEach(function (b, i) {
+      s += '<rect class="nd ' + (b[1] || "io") + '" x="' + x + '" y="' + (y + i * 54) + '" rx="6" width="192" height="38"/>';
+      s += '<text class="sb" x="' + (x + 96) + '" y="' + (y + i * 54 + 24) + '" text-anchor="middle">' + b[0] + "</text>";
+      if (i) s += '<path class="ar" d="M' + (x + 96) + " " + (y + i * 54 - 16) + " V" + (y + i * 54 - 2) + '" marker-end="url(#mkNB)"/>';
+    });
+    /* 残差捷径：从块前绕到加法处 */
+    var top = y - 14, bot = y + (boxes.length - 1) * 54 - 10;
+    s += '<path class="eg" stroke-dasharray="5 4" d="M' + (x - 16) + " " + top + " V" + bot + " H" + (x + 90) + '"/>';
+    s += '<text class="sb" x="' + (x - 22) + '" y="' + ((top + bot) / 2) + '" text-anchor="end">残差</text>';
+    s += '<text class="sb" x="' + (x + 96) + '" y="' + (y + boxes.length * 54 + 6) + '" text-anchor="middle">' + note + "</text>";
+  }
+  block(120, "Post-LN（原始 Transformer）",
+    [["子层（注意力 / 前馈）"], ["⊕ 残差相加"], ["层归一化", "nd"]],
+    "归一化在残差相加之后");
+  block(500, "Pre-LN（现代大模型）",
+    [["层归一化", "nd"], ["子层（注意力 / 前馈）"], ["⊕ 残差相加"]],
+    "归一化在残差分支内部");
+  s += '<text class="sb" x="410" y="266" text-anchor="middle">Pre-LN 里存在一条不经过任何归一化的恒等通路，梯度可原样回传；Post-LN 的每一层都要穿过归一化。</text>';
+  return '<svg viewBox="0 0 820 284" role="img" aria-label="Post-LN 与 Pre-LN 的残差块拓扑对比">' +
+    '<defs><marker id="mkNB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="mk" d="M0 0L10 5L0 10z"/></marker></defs>' +
+    s + "</svg>";
+}
+
+/* ===================== 归一化与正则 · Pre-LN vs Post-LN ===================== */
+var TNR = "optimization/transformer-norm-reg/";
+window.DL_CONTENT["optimization/transformer-norm-reg"] = `
+<h1 class="page-h1">归一化与正则 · Pre-LN vs Post-LN</h1>
+<p class="dek abstract"><strong>摘要：</strong>本实验在 IWSLT2017 法译英任务上，系统考察四个训练稳定性因素对 Transformer 的影响：Dropout、归一化的种类（层归一化与批归一化）、归一化的位置（残差相加之前或之后）、以及学习率预热。结论有三：Dropout 是最关键的正则手段，去掉它 BLEU 从 35.87 跌到 27.68；层归一化远优于批归一化（35.57 vs 16.60），因为序列任务的批内统计量被变长与填充符污染；而学习率预热是否必需<strong>完全取决于归一化的位置</strong>——Post-LN 去掉预热直接崩溃（BLEU = 0.00），Pre-LN 去掉预热仍能收敛到 35.13。这最后一点推翻了本项目早期报告中「预热不可或缺」的结论，与 Xiong 等人（2020）的理论一致，详见第 9 节「版本与勘误」。</p>
+<div class="meta" data-exp-tags></div>
+
+<table>
+  <caption>表 1 · 实验概要</caption>
+  <tbody>
+    <tr><td class="k">状态</td><td>已完成（2025-11-19 定稿；含一次对 2025-11-16 旧版结论的正式勘误）</td></tr>
+    <tr><td class="k">数据集</td><td>IWSLT2017 法语–英语平行语料</td></tr>
+    <tr><td class="k">技术路线</td><td>优化研究（四组单变量对照）</td></tr>
+    <tr><td class="k">任务类型</td><td>神经机器翻译（序列到序列）</td></tr>
+    <tr><td class="k">数据配置</td><td>官方数据集原样（IWSLT2017 自带的训练 / 验证 / 测试划分）</td></tr>
+    <tr><td class="k">模型</td><td>Transformer，6 层，4 个注意力头，d_model = 256</td></tr>
+    <tr><td class="k">参数量</td><td>未记录（当年未提交检查点，无法实测）</td></tr>
+    <tr><td class="k">训练轮数</td><td>50 轮 × 11 种配置</td></tr>
+    <tr><td class="k">训练耗时</td><td>约 169 秒 / 轮（Post-LN + 预热配置实测）</td></tr>
+    <tr><td class="k">优化器</td><td>Adam(lr = 0.001)，批大小 256；RAdam 实验除外</td></tr>
+    <tr><td class="k">最终指标</td><td>测试 BLEU 最高 35.87（Post-LN + 预热 + Dropout）</td></tr>
+  </tbody>
+</table>
+
+<figure>${heroFlowSVG({ data: "IWSLT2017 法英平行句对", model: "Transformer 6 层", objective: "交叉熵 / BLEU", xDim: "法语 token 序列", yDim: "英语 token 序列" })}
+<figcaption>图 1 · 方法总览。编码器读入法语句子，解码器逐 token 生成英语译文；训练用逐 token 的交叉熵，评估用整句的 BLEU。本实验改变的是模型内部的归一化与正则配置，以及学习率随训练步数的变化规律。</figcaption></figure>
+
+<h2 class="section-title"><span class="hnum">1</span> 背景与问题定义</h2>
+
+<p class="lead">Transformer 深且窄，梯度要穿过几十个残差块。它能否稳定训练，取决于归一化放在哪里、以及最初几百步的学习率有多大。</p>
+
+<figure>${dataShapeSVG({ id: "iwslt", sample: "一个法语句子（变长 token 序列）", tensor: "x ∈ ℕ^(B×L)", tensorDesc: "批 × 序列长度（含填充符）", label: "y ∈ ℕ^(B×L′)", labelDesc: "英语 token 序列", note: "同一批内句长差异很大，需用填充符补齐——这正是批归一化在序列任务上失效的根源。" })}
+<figcaption>图 2 · 数据形状示意。输入与输出都是变长的离散 token 序列，同一批内需要填充对齐。</figcaption></figure>
+
+<p>如图 2 所示，本实验的三个要素如下：</p>
+
+<ul>
+  <li><strong>数据</strong>：IWSLT2017 的法英平行语料，来自 TED 演讲字幕。句长从几个词到几十个词不等，同一批内必须用填充符补齐到等长。</li>
+  <li><strong>模型</strong>：六层的编码器–解码器 Transformer。因果直觉链是「自注意力把每个 token 的表示更新为全序列的加权和 → 残差连接把更新叠加回原表示 → 归一化把叠加后的尺度拉回可控范围 → 几十层之后仍能保持数值稳定」。归一化在这条链里的位置，决定了梯度回传时要不要穿过它。</li>
+  <li><strong>目标</strong>：在保持模型与数据不变的前提下，找出使训练既稳定又泛化良好的配置组合。</li>
+</ul>
+
+<table>
+  <caption>表 2 · 问题的形式化定义</caption>
+  <tbody>
+    <tr><td class="k">输入空间 𝒳</td><td>法语 token 序列，变长</td></tr>
+    <tr><td class="k">输出空间 𝒴</td><td>英语 token 序列，变长，自回归生成</td></tr>
+    <tr><td class="k">假设空间 ℋ</td><td>6 层 / 4 头 / d_model = 256 的 Transformer 参数空间</td></tr>
+    <tr><td class="k">损失 ℒ</td><td>逐 token 的交叉熵（忽略填充位）</td></tr>
+    <tr><td class="k">评价指标</td><td>测试集 BLEU（主）与测试损失（辅）</td></tr>
+    <tr><td class="k">被比较的对象</td><td>Dropout 的有无、归一化的种类与位置、学习率预热的有无、附加正则的种类</td></tr>
+  </tbody>
+</table>
+
+<p>见表 2，BLEU 是本实验的主指标：它衡量译文与参考译文的 n-gram 重合度，取值 0 到 100，越高越好。</p>
+
+<h2 class="section-title"><span class="hnum">2</span> 理论基础</h2>
+
+<p><strong>接入学习框架。</strong>神经机器翻译是条件语言建模：最大化给定源句时目标句的对数似然，等价于最小化逐 token 的交叉熵。BLEU 不可微，只能作为评估指标而非训练目标。</p>
+
+<p><strong>归一化的种类。</strong><strong>批归一化</strong>沿批维度统计每个特征的均值与方差；<strong>层归一化</strong>沿特征维度、在每个样本内部独立统计。对图像分类，一批内的样本尺寸一致、统计量可靠；对变长序列，一批内不同位置的有效 token 数不同、还混入了大量填充符，批统计量因而既有噪声又有偏。</p>
+
+<p><strong>归一化的位置。</strong>一个残差块的输出可写作 x + F(x)。<strong>Post-LN</strong>（Vaswani 等人 2017 的原始设计）计算 LN(x + F(x))——归一化在残差相加<em>之后</em>；<strong>Pre-LN</strong> 计算 x + F(LN(x))——归一化被挪进残差<em>分支内部</em>。</p>
+
+<figure>${normBlockSVG()}
+<figcaption>图 3 · 两种归一化位置的残差块拓扑。Pre-LN 中存在一条自输入直达输出、不经过任何归一化的恒等通路，因此反向传播时梯度可以原样穿过整个网络；Post-LN 的每一层都必须穿过归一化算子。</figcaption></figure>
+
+<p>如图 3 所示，这个看似微小的位置差异有重大后果。Xiong 等人（2020）证明：Post-LN 在初始化处，靠近输出层的梯度范数会随深度增长，因此必须用<strong>学习率预热</strong>——在最初的若干步里把学习率从接近零线性升到目标值——来度过这段危险期；而 Pre-LN 在初始化处的梯度范数与深度无关（是良态的），<strong>因此可以直接以目标学习率开训，不需要预热</strong>。</p>
+
+<p><strong>正则手段。</strong><strong>Dropout</strong> 在训练时随机置零一部分神经元，迫使网络不依赖任何单个单元。<strong>L2 正则</strong>把权重的平方和加进损失。<strong>解耦权重衰减</strong>（AdamW 的做法）不改损失，而是在参数更新时直接把权重乘以一个略小于 1 的系数——二者在自适应优化器下并不等价。<strong>RAdam</strong> 通过修正自适应学习率在训练初期的方差，隐式地实现了预热的效果。</p>
+
+<p><strong>选型依据。</strong>本实验之所以把「归一化位置」与「学习率预热」交叉成 2×2 的设计，正是因为 Xiong 等人的理论预测二者存在<strong>交互作用</strong>：预热的必要性依赖于位置。只做单因子实验会得出「预热总是必需」或「预热总是可省」这类以偏概全的结论——本项目的早期版本恰恰栽在这一点上（见第 9 节）。</p>
+
+<h2 class="section-title"><span class="hnum">3</span> 实验框架</h2>
+
+<h3 class="section-sub"><span class="hnum">3.1</span> 网络结构</h3>
+
+<p>标准的编码器–解码器 Transformer：编码器与解码器各 6 层，每层含 4 头自注意力与一个前馈子层，d_model = 256。所有配置共享这一结构，唯一的差别是每个残差块内归一化算子的位置与种类（见图 3）。当年未提交检查点，因此本站<strong>无法给出实测参数量</strong>，表 1 中该行写「未记录」。</p>
+
+<h3 class="section-sub"><span class="hnum">3.2</span> 数据与预处理</h3>
+
+<p>IWSLT2017 法英语料，使用数据集自带的官方训练 / 验证 / 测试划分，未做自定义切分。当年报告未记录句对数量、词表大小与分词方式，本站不予推测。</p>
+
+<h3 class="section-sub"><span class="hnum">3.3</span> 目标函数与优化器</h3>
+
+<p>损失为逐 token 的交叉熵，填充位不计入。基线优化器为 Adam(lr = 0.001)，批大小 256，训练 50 轮。<strong>被比较的四组唯一变量</strong>如下：</p>
+
+<div class="plist">
+${pr("Dropout", "有 / 无", "检验最常用的正则手段在此模型规模下值多少 BLEU。")}
+${pr("归一化位置 × 预热", "{Post-LN, Pre-LN} × {有预热, 无预热}", "2×2 交叉设计，用以检验二者的交互作用——这是本实验的核心。")}
+${pr("归一化种类", "{层归一化, 批归一化}（均置于 Pre 位置）× {有预热, 无预热}", "位置固定在 Pre，以分离「种类」这一因子。")}
+${pr("附加正则", "{无, L2, 解耦权重衰减, RAdam}（均在 Pre-LN + 无预热下）", "检验这些手段能否替代预热。载体必须选能在无预热下收敛的 Pre-LN，否则四条都会归零、什么也测不出。")}
+${pr("学习率", "0.001", "全部配置统一，使「预热」成为唯一变化的调度因素。")}
+${pr("训练轮数", "50", "各配置的验证 BLEU 在 20 轮后均已进入平台期。")}
+</div>
+
+<h3 class="section-sub"><span class="hnum">3.4</span> 训练与验证协议</h3>
+
+<p>不做早停，一律训满 50 轮；报告的测试 BLEU 取自最后一轮的模型。验证 BLEU 逐轮计算，仅用于监控。每种配置只训练一次。</p>
+
+<h3 class="section-sub"><span class="hnum">3.5</span> 训练流程</h3>
+
+<p>一次迭代：取一批句对，编码器前向、解码器以教师强制方式前向，算逐 token 交叉熵，反向，Adam 更新。启用预热的配置在最初若干步按线性规律抬升学习率，之后转入常数。</p>
+
+<h3 class="section-sub"><span class="hnum">3.6</span> 环境与实验设置</h3>
+
+<div class="plist">
+${kv("硬件", "Tufts HPC 集群 GPU 节点（型号未记录）")}
+${kv("框架", "PyTorch（版本未记录）")}
+${kv("训练吞吐", "约 169 秒 / 轮（Post-LN + 预热，实测）")}
+${kv("预热步数", "未记录")}
+${kv("词表大小 / 分词方式", "未记录")}
+</div>
+
+<h2 class="section-title"><span class="hnum">4</span> 实验结果</h2>
+
+<p>当年未把逐轮数值日志落盘，只保存了渲染好的曲线图，因此本页无法提供可交互曲线；图 4 至图 13 为当年报告中的 20 张原图，一张不少地保留。</p>
+
+<p>十一种配置中，<strong>只有一种彻底失败</strong>（Post-LN + 无预热，BLEU = 0.00），一种严重受损（Pre-BN + 无预热，2.92），一种明显落后（Pre-BN + 预热，16.60），其余八种全部落在 34.99 至 35.87 的窄区间内。</p>
+
+<h2 class="section-title"><span class="hnum">5</span> 实验分析</h2>
+
+<h3 class="section-sub"><span class="hnum">5.1</span> 学习过程分阶段</h3>
+
+<figure><div class="frames">
+  ${srcImg(TNR + "norm-p02-01.png", 2364, 1464, "有无 Dropout 的训练损失")}
+  ${srcImg(TNR + "norm-p02-02.png", 2364, 1464, "有无 Dropout 的验证 BLEU")}
+</div>
+<figcaption>图 4 · Dropout 的作用：训练损失与验证 BLEU。引自当年报告第 2 页（见附录数据来源），未经修改。</figcaption></figure>
+
+<figure><div class="frames">
+  ${srcImg(TNR + "norm-p02-03.png", 2064, 1470, "有无 Dropout 的最终测试 BLEU")}
+  ${srcImg(TNR + "norm-p02-04.png", 2064, 1470, "有无 Dropout 的最终测试损失")}
+</div>
+<figcaption>图 5 · Dropout 的作用：最终测试性能。引自当年报告第 2 页，未经修改。</figcaption></figure>
+
+<table>
+  <caption>表 3 · Dropout 的影响</caption>
+  <thead><tr><th>配置</th><th>测试 BLEU</th><th>测试损失</th></tr></thead>
+  <tbody>
+    <tr><td>有 Dropout</td><td><strong>35.87</strong></td><td>2.19</td></tr>
+    <tr><td>无 Dropout</td><td>27.68</td><td>2.97</td></tr>
+  </tbody>
+</table>
+
+<p>如图 4 所示，无 Dropout 的模型训练损失下降得<strong>更快、更低</strong>，训练准确率一路爬到 83%——它把训练集背下来了。但它的验证 BLEU 在第 12 轮左右见顶，随后<strong>缓慢下滑</strong>。有 Dropout 的模型训练损失始终偏高（受控的欠拟合），验证 BLEU 却持续走高并稳定。如图 5 与表 3 所示，最终差距是 8.19 个 BLEU——<strong>这是本实验中单个因素造成的最大差距。</strong></p>
+
+<h3 class="section-sub"><span class="hnum">5.2</span> 辅助曲线互证</h3>
+
+<figure><div class="frames">
+  ${srcImg(TNR + "norm-p04-05.png", 2364, 1464, "归一化位置与预热的训练损失")}
+  ${srcImg(TNR + "norm-p04-06.png", 2364, 1464, "归一化位置与预热的验证 BLEU")}
+</div>
+<figcaption>图 6 · 归一化位置与学习率预热的 2×2 交叉：训练损失与验证 BLEU。引自当年报告第 4 页，未经修改。</figcaption></figure>
+
+<figure><div class="frames">
+  ${srcImg(TNR + "norm-p04-07.png", 2664, 1469, "归一化位置与预热的最终测试 BLEU")}
+  ${srcImg(TNR + "norm-p04-08.png", 2664, 1469, "归一化位置与预热的最终测试损失")}
+</div>
+<figcaption>图 7 · 归一化位置与学习率预热的最终测试性能。引自当年报告第 4 页，未经修改。</figcaption></figure>
+
+<table>
+  <caption>表 4 · 归一化位置 × 学习率预热</caption>
+  <thead><tr><th>配置</th><th>测试 BLEU</th><th>测试损失</th><th>训练结局</th></tr></thead>
+  <tbody>
+    <tr><td>Post-LN + 预热</td><td><strong>35.87</strong></td><td>2.19</td><td>正常收敛（全场最优）</td></tr>
+    <tr><td>Pre-LN + 预热</td><td>35.57</td><td>2.24</td><td>正常收敛</td></tr>
+    <tr><td>Pre-LN + <strong>无预热</strong></td><td><strong>35.13</strong></td><td>2.21</td><td><strong>正常收敛</strong></td></tr>
+    <tr><td>Post-LN + 无预热</td><td>0.00</td><td>8.24</td><td>完全失败，损失卡在约 7.5</td></tr>
+  </tbody>
+</table>
+
+<p>如图 6 所示，四条训练损失曲线中有三条正常下降到约 2.8，只有 Post-LN + 无预热那条<strong>是一条水平直线</strong>，稳稳停在 7.5——模型一步也没学动。与之形成鲜明对照的是，Pre-LN + 无预热那条（图中最下方的深色曲线）不仅收敛，而且在前 10 轮里比 Post-LN + 预热下降得<strong>更快</strong>。</p>
+
+<p>如图 7 所示，最终测试 BLEU 的柱状图把这一分裂表现得更直白：三根柱子挤在 35 附近，第四根（Post-LN + 无预热）贴着零。见表 4，这就是本实验的核心发现：<strong>学习率预热的必要性完全取决于归一化的位置</strong>。Post-LN 缺了预热就崩溃，Pre-LN 缺了预热只损失 0.44 个 BLEU。这与第 2 节所述 Xiong 等人（2020）的理论预测完全吻合：Pre-LN 的恒等通路使初始化处的梯度良态，无需预热来度过危险期。</p>
+
+<h3 class="section-sub"><span class="hnum">5.3</span> 定量对照</h3>
+
+<figure><div class="frames">
+  ${srcImg(TNR + "norm-p05-09.png", 2364, 1464, "层归一化与批归一化的训练损失")}
+  ${srcImg(TNR + "norm-p05-10.png", 2364, 1464, "层归一化与批归一化的验证 BLEU")}
+</div>
+<figcaption>图 8 · 层归一化与批归一化的对比：训练损失与验证 BLEU。引自当年报告第 5 页，未经修改。</figcaption></figure>
+
+<figure><div class="frames">
+  ${srcImg(TNR + "norm-p05-11.png", 2664, 1469, "层归一化与批归一化的最终测试 BLEU")}
+  ${srcImg(TNR + "norm-p05-12.png", 2664, 1469, "层归一化与批归一化的最终测试损失")}
+</div>
+<figcaption>图 9 · 层归一化与批归一化的最终测试性能。引自当年报告第 5 页，未经修改。</figcaption></figure>
+
+<table>
+  <caption>表 5 · 层归一化与批归一化（均置于 Pre 位置）</caption>
+  <thead><tr><th>配置</th><th>测试 BLEU</th><th>测试损失</th></tr></thead>
+  <tbody>
+    <tr><td>Pre-LN + 预热</td><td><strong>35.57</strong></td><td>2.24</td></tr>
+    <tr><td>Pre-LN + 无预热</td><td>35.13</td><td>2.21</td></tr>
+    <tr><td>Pre-BN + 预热</td><td>16.60</td><td>2.76</td></tr>
+    <tr><td>Pre-BN + 无预热</td><td>2.92</td><td>4.23</td></tr>
+  </tbody>
+</table>
+
+<p>如图 8 所示，Pre-BN + 预热的训练损失居然与两条 LN 曲线相差无几，但它的验证 BLEU 却始终被压在 15 附近——<strong>它在训练集上学到了东西，却泛化不出去</strong>。如图 9 所示，两根批归一化的柱子（16.60 与 2.92）与两根层归一化的柱子（35.57 与 35.13）之间隔着一道鸿沟。见表 5，把归一化换成批归一化，即便放在稳定的 Pre 位置、即便加上预热，BLEU 也只有 35.57 的一半不到。原因如第 2 节所述：一批内句长参差、填充符众多，批统计量既有噪声又有偏，模型在推理时用的滑动平均统计量与训练时见到的分布对不上。</p>
+
+<figure><div class="frames">
+  ${srcImg(TNR + "norm-p06-13.png", 2364, 1464, "三种最佳配置的训练损失")}
+  ${srcImg(TNR + "norm-p06-14.png", 2364, 1464, "三种最佳配置的验证 BLEU")}
+</div>
+<figcaption>图 10 · 三种代表性配置的训练动态。引自当年报告第 6 页，未经修改。</figcaption></figure>
+
+<figure><div class="frames">
+  ${srcImg(TNR + "norm-p06-15.png", 2364, 1469, "三种最佳配置的最终测试 BLEU")}
+  ${srcImg(TNR + "norm-p06-16.png", 2364, 1469, "三种最佳配置的最终测试损失")}
+</div>
+<figcaption>图 11 · 三种代表性配置的最终测试性能。引自当年报告第 6 页，未经修改。</figcaption></figure>
+
+<table>
+  <caption>表 6 · 三种代表性配置的对照</caption>
+  <thead><tr><th>配置</th><th>测试 BLEU</th><th>测试损失</th><th>工程含义</th></tr></thead>
+  <tbody>
+    <tr><td>Post-LN + 预热</td><td><strong>35.87</strong></td><td>2.19</td><td>性能上限最高，但必须小心调预热</td></tr>
+    <tr><td>Pre-LN + 无预热</td><td>35.13</td><td>2.21</td><td>少一个超参，稳定性最好，代价 0.74 BLEU</td></tr>
+    <tr><td>Pre-BN + 预热</td><td>16.60</td><td>2.76</td><td>归一化种类选错，位置与调度救不回来</td></tr>
+  </tbody>
+</table>
+
+<p>如图 10 与图 11 所示，性能上限与训练稳定性之间存在权衡；具体数字见表 6。<strong>Pre-LN + 无预热是最有价值的一行</strong>：它以 0.74 个 BLEU 的代价换来了「不必调预热」这一工程简化。这正是 GPT-3、PaLM、Llama 等现代大模型普遍采用 Pre-LN 的原因——在千亿参数规模上，训练发散的风险远比 0.74 个 BLEU 昂贵。</p>
+
+<h3 class="section-sub"><span class="hnum">5.4</span> 定性分析</h3>
+
+<p>BLEU 相近的模型，译文质量未必相当。下面是三种最优配置在随机抽取的句子上的真实输出（引自当年报告第 10–13 页，未经修改）。</p>
+
+<table>
+  <caption>表 7 · 三个模型的真实译文样例</caption>
+  <thead><tr><th>模型</th><th>参考译文</th><th>模型输出</th></tr></thead>
+  <tbody>
+    <tr><td>A（Post-LN + 预热，35.87）</td><td>But there's a lot of wasted transportation and convoluted things happening.</td><td>but there's a lot of waste of transport and complicated things happening.</td></tr>
+    <tr><td>A</td><td>And here you can see Roberto dancing.</td><td>and here you can see the &lt;unk&gt; dance. dance. dance. dance. dance.</td></tr>
+    <tr><td>B（Pre-LN + 预热，35.57）</td><td>I was mistaken in thinking that I was unique and alone in this situation.</td><td>i've wrong the other feeling that i was unique and only in this situation.</td></tr>
+    <tr><td>B · <strong>特例</strong>（句 #8300）</td><td>Yes, I must mention it.</td><td>i gotta call it &lt;unk&gt; i've gotta call it &lt;unk&gt; i've gotta call it &lt;unk&gt; …（<strong>无限重复</strong>）</td></tr>
+    <tr><td>C（Pre-LN + 无预热，35.13）</td><td>Even though adjusting to life in South Korea was not easy, I made a plan…</td><td>but if i applied to the &lt;unk&gt; in south korea was not easy, i had a plan, i began to study to apply for academic exams at university to college.</td></tr>
+    <tr><td>C · <strong>特例</strong>（句 #1236）</td><td>It's an average of about five tons for everyone on the planet.</td><td>the average is about five metric tons per person on the planet on the planet — the average is about five metric metric metric metric metric…（<strong>无限重复</strong>）</td></tr>
+  </tbody>
+</table>
+
+<p>见表 7，多数句子上三个模型的译文都通顺可读，与它们同样超过 35 的 BLEU 相符。<strong>但两个 Pre-LN 模型（B 与 C）会在某些句子上陷入无限重复，而 Post-LN 模型（A）在当年的随机抽样中没有出现这一现象。</strong>这种退化行为不会反映在 BLEU 上——重复的片段在 n-gram 匹配中只会轻微拉低精确率，却让译文完全不可用。<strong>这是一个只有靠人眼看输出才能发现、任何自动指标都会漏掉的失败模式。</strong>需要强调的是，当年的抽样规模很小（每模型 5 至 6 句），不足以断言 Post-LN 从不退化；这只是一个值得追查的信号。</p>
+
+<h2 class="section-title"><span class="hnum">6</span> 消融与对比实验</h2>
+
+<p>既然 Pre-LN 无需预热也能收敛，一个自然的问题是：在这个稳定的载体上，附加的正则手段各自值多少？设计见表 8。</p>
+
+<table>
+  <caption>表 8 · 附加正则手段的消融设计</caption>
+  <thead><tr><th>条件</th><th>变动</th><th>其余变量</th><th>检验目标</th></tr></thead>
+  <tbody>
+    <tr><td>基线</td><td>无附加正则</td><td>Pre-LN、无预热、Adam、50 轮全部固定</td><td>参照点</td></tr>
+    <tr><td>L2</td><td>损失中加权重平方和</td><td>同上</td><td>经典正则的效果</td></tr>
+    <tr><td>解耦权重衰减</td><td>更新时直接收缩权重</td><td>同上</td><td>与 L2 在自适应优化器下的差异</td></tr>
+    <tr><td>RAdam</td><td>换优化器</td><td>其余同上</td><td>修正方差能否替代预热</td></tr>
+  </tbody>
+</table>
+
+<figure><div class="frames">
+  ${srcImg(TNR + "norm-p08-17.png", 2359, 1464, "四种正则配置的训练损失")}
+  ${srcImg(TNR + "norm-p08-18.png", 2363, 1464, "四种正则配置的验证 BLEU")}
+</div>
+<figcaption>图 12 · 四种正则配置的训练动态（均在 Pre-LN + 无预热下）。引自当年报告第 8 页，未经修改。</figcaption></figure>
+
+<figure><div class="frames">
+  ${srcImg(TNR + "norm-p08-19.png", 2364, 1470, "四种正则配置的最终测试 BLEU")}
+  ${srcImg(TNR + "norm-p08-20.png", 2359, 1470, "四种正则配置的最终测试损失")}
+</div>
+<figcaption>图 13 · 四种正则配置的最终测试性能。引自当年报告第 8 页，未经修改。</figcaption></figure>
+
+<table>
+  <caption>表 9 · 附加正则手段的结果（Pre-LN、无预热）</caption>
+  <thead><tr><th>配置</th><th>测试 BLEU</th><th>测试损失</th><th>解读</th></tr></thead>
+  <tbody>
+    <tr><td>Pre-LN（基线）</td><td>35.13</td><td>2.212</td><td>强基线</td></tr>
+    <tr><td>Pre-LN + L2</td><td>35.00</td><td>2.218</td><td>轻微拖累，训练稳定</td></tr>
+    <tr><td>Pre-LN + 解耦权重衰减</td><td><strong>35.52</strong></td><td><strong>2.194</strong></td><td>本组最优，泛化改善</td></tr>
+    <tr><td>Pre-LN + RAdam</td><td>35.20</td><td>2.217</td><td>修正方差成功替代了预热</td></tr>
+  </tbody>
+</table>
+
+<p>如图 12 所示，四条曲线几乎完全重叠——在 Pre-LN 这个稳定载体上，<strong>四种配置全部正常收敛</strong>。如图 13 所示，四根 BLEU 柱子的高度肉眼几乎无从分辨。见表 9，三点值得注意：其一，<strong>解耦权重衰减（35.52）优于 L2（35.00）</strong>，且已逼近精心调过预热的 Post-LN 基线（35.87），印证了 Loshchilov 与 Hutter（2017）关于「在自适应优化器下应当把权重衰减与梯度更新解耦」的论断；其二，<strong>RAdam（35.20）确实替代了预热</strong>，与其设计意图一致（Liu 等人，2019）；其三，这些差距都在 0.5 个 BLEU 以内，落在单次训练的噪声量级，不宜过度解读（见第 7 节）。</p>
+
+<h2 class="section-title"><span class="hnum">7</span> 局限性</h2>
+
+<ul>
+  <li><strong>单次训练，无种子重复。</strong>十一种配置各只训练了一次。表 6 中 Post-LN + 预热（35.87）与 Pre-LN + 无预热（35.13）之间 0.74 个 BLEU 的差距、表 9 中四种正则手段 0.52 个 BLEU 的跨度，都无法与种子噪声区分。<strong>本实验能确证的只有那些量级在十几到几十个 BLEU 的结论</strong>：Dropout 的必要性、批归一化的失效、Post-LN 对预热的依赖。</li>
+  <li><strong>预热步数未记录。</strong>「有预热」具体预热了多少步、按什么曲线抬升，当年既未写入报告也未固定在代码注释里。因此「Post-LN 需要预热」这一结论无法量化为「需要多少预热」。</li>
+  <li><strong>数据规模与词表未记录。</strong>句对数量、词表大小、分词方式均无记载，故本页的 BLEU 绝对值不可与文献中的 IWSLT2017 结果直接对照。译文中大量的 <code>&lt;unk&gt;</code> 提示词表可能偏小。</li>
+  <li><strong>参数量与硬件型号未记录。</strong>当年未提交检查点，本站不予推测。</li>
+  <li><strong>定性抽样规模极小。</strong>第 5.4 节每个模型只看了 5 至 6 句。「Pre-LN 会退化重复、Post-LN 不会」只是一个信号，不是结论；要证实它需要在整个测试集上统计重复率。</li>
+  <li><strong>无法重跑。</strong>Jeff 已明确排除重跑这一实验（Transformer 训练规模较大），且当年的训练代码未提交到任何仓库。因此本页的全部数字只能依赖当年的报告，无法独立复核——除了通过与文献对照（见第 9 节）。</li>
+  <li><strong>存在一个被推翻的旧版本。</strong>见第 9 节。</li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">8</span> 结论与未来工作</h2>
+
+<ol>
+  <li><strong>Dropout 是最关键的单个正则手段</strong>：去掉它，BLEU 从 35.87 跌到 27.68，跌幅 8.19。归一化管的是训练稳不稳，Dropout 管的是学到的东西能不能推广。</li>
+  <li><strong>层归一化是序列模型的唯一可行选择。</strong>批归一化即便放在稳定的 Pre 位置并配上预热，也只有 16.60——归一化种类的选择比位置或调度的选择更要紧。</li>
+  <li><strong>学习率预热的必要性完全由归一化位置决定。</strong>Post-LN 缺预热则崩溃（0.00），Pre-LN 缺预热只损失 0.74 BLEU。这解释了现代大模型为何一律采用 Pre-LN：它是一张「安全网」，用微小的性能上限换取几乎不会发散的训练。</li>
+  <li><strong>但 Pre-LN 有一个代价没有出现在任何指标里。</strong>第 5.4 节中两个 Pre-LN 模型都出现了无限重复的退化译文，而 Post-LN 模型没有。<strong>BLEU 是片面的。</strong></li>
+</ol>
+
+<p>下一步应当：在整个测试集上统计重复率，以确认第 4 点是否成立；记录并扫描预热步数；每种配置补齐至少三个随机种子。</p>
+
+<h2 class="section-title"><span class="hnum">9</span> 版本与勘误</h2>
+
+<p>这项实验存在<strong>两个互相矛盾的版本</strong>。本页采用的是 2025-11-19 的定稿；早于它的两份材料给出了相反的结论，且那个结论是错的。逐项对照见表 10，此处如实交代。</p>
+
+<table>
+  <caption>表 10 · 旧版结论与定稿结论的逐项对照</caption>
+  <thead><tr><th>配置</th><th>旧版（2025-11-16 综合报告 / 2025-11-18 草稿）</th><th>定稿（2025-11-19）</th></tr></thead>
+  <tbody>
+    <tr><td>Post-LN + 预热</td><td>35.87</td><td>35.87（一致）</td></tr>
+    <tr><td>Pre-LN + 预热</td><td>35.41</td><td>35.57</td></tr>
+    <tr><td>Post-LN + 无预热</td><td>0.00（卡住不学）</td><td>0.00（一致）</td></tr>
+    <tr><td><strong>Pre-LN + 无预热</strong></td><td><strong>0.00（称「梯度爆炸至 NaN」）</strong></td><td><strong>35.13（正常收敛）</strong></td></tr>
+    <tr><td>Pre-BN + 预热</td><td>0.00（称训练损失爆炸到 10¹¹）</td><td>16.60（收敛但泛化差）</td></tr>
+    <tr><td>Pre-BN + 无预热</td><td>0.00（称爆炸到 10¹²）</td><td>2.92</td></tr>
+    <tr><td>四种附加正则（无预热）</td><td>全部 0.00</td><td>全部约 35（见表 9）</td></tr>
+    <tr><td><strong>由此得出的结论</strong></td><td>「即便用层归一化，去掉预热也会彻底失败，<strong>预热不可或缺</strong>」</td><td>「预热的必要性<strong>取决于归一化位置</strong>；Pre-LN 不需要预热」</td></tr>
+  </tbody>
+</table>
+
+<figure><div class="frames">
+  ${srcImg(TNR + "superseded/comp-p11-21.png", 2664, 1469, "旧版报告的最终测试 BLEU 柱状图，Pre-LN + 无预热为 0.00")}
+  ${srcImg(TNR + "superseded/comp-p11-22.png", 2664, 1469, "旧版报告的最终测试损失柱状图")}
+</div>
+<figcaption>图 14 · <strong>已被推翻的旧版结果。</strong>引自 <code>sources/transformer-norm-reg/2025_11_16_A_Comprehensive_Study_on_Optimization_Strategies.pdf</code> 第 11 页，未经修改。图中 Pre-LN + No Warmup 一栏为 0.00；定稿复测该配置得 35.13（见表 4 与图 7）。此图保留在此，作为勘误的物证。</figcaption></figure>
+
+<p><strong>判定依据。</strong>如图 14 所示，旧版声称 Pre-LN 在没有预热时会梯度爆炸至 NaN。这与 Xiong 等人（2020，ICML）的核心结论<strong>直接冲突</strong>：该文从理论上证明，把层归一化放进残差块内部（即 Pre-LN）之后，初始化处的梯度是良态的，因此<strong>可以去掉预热阶段</strong>；其实验在机器翻译、掩码语言建模与自回归生成上均验证了 Pre-LN 无预热可达到与基线相当的效果，且训练更快、更少依赖超参调节。定稿的实测（图 6 中 Pre-LN + 无预热的训练损失正常单调下降）也自洽。</p>
+
+<p><strong>因此判定：旧版的那几次训练跑挂了</strong>——很可能是某次配置或实现上的错误使 Pre-LN 分支实际上并未生效，或学习率被误设。定稿报告自己也意识到了这一点，其 §2.1.1 的小标题即为 <em>Correction of previous assumptions</em>（对先前假设的更正）。</p>
+
+<p><strong>本站的处理方式。</strong>第 4 至第 8 节的全部数字、图表与结论一律采用 2025-11-19 定稿。旧版的两份材料（综合报告 PDF 与草稿 LaTeX）逐字节归档在 <code>sources/transformer-norm-reg/</code>，一个字都没有删除；其关键图表保留为本节的图 14；其全部数字保留为表 10 的中间一列。<strong>旧数据保留，但不冒充结论。</strong>完整的复核过程见仓库内的 <code>docs/科学性复核.md</code>。</p>
+
+<h2 class="section-title appendix">附录 · 关于本报告</h2>
+
+<p><strong>理论深度。</strong>第 2 节只给出 Pre-LN 与 Post-LN 在梯度传播上的定性差异，不复述 Xiong 等人对梯度范数的期望值推导。</p>
+
+<p><strong>数据来源。</strong>定稿报告归档在 <code>sources/transformer-norm-reg/2025_11_19_Normalization_and_Regularization.pdf</code>（14 页）。图 4 至图 13 中的 20 张图像由 <code>scripts/extract_figs.py</code> 从该 PDF 原样抽出（786–886 ppi），文件名 <code>norm-pNN-KK.png</code> 保留来源页码与页内序号。表 3 至表 9 的数字逐个转写自该 PDF；表 7 的译文样例引自其第 10 至 13 页。被推翻的旧版材料同样完整归档：<code>2025_11_16_A_Comprehensive_Study_on_Optimization_Strategies.pdf</code>（20 页）与 <code>CS130_project_4_SUPERSEDED_draft.tex</code>（2025-11-18 草稿）。图 14 的两张图抽自前者第 11 页。</p>
+
+<p><strong>本站所做的补充。</strong>图 3 的残差块拓扑示意、第 2 节中与 Xiong 等人理论的对接、第 5.4 节对「BLEU 掩盖了重复退化」的分析、以及整个第 9 节「版本与勘误」，均为本站新增，当年报告中没有。所有原始数字与图像一字未删。</p>
+
+<p><strong>参考文献。</strong></p>
+<ol class="refs">
+  <li>A. Vaswani, N. Shazeer, N. Parmar, et al. Attention is all you need. <em>NeurIPS</em>, 2017. <a href="https://arxiv.org/abs/1706.03762">arXiv:1706.03762</a></li>
+  <li>R. Xiong, Y. Yang, D. He, et al. On layer normalization in the Transformer architecture. <em>ICML</em>, 2020. <a href="https://arxiv.org/abs/2002.04745">arXiv:2002.04745</a></li>
+  <li>J. L. Ba, J. R. Kiros, G. E. Hinton. Layer normalization. 2016. <a href="https://arxiv.org/abs/1607.06450">arXiv:1607.06450</a></li>
+  <li>S. Ioffe, C. Szegedy. Batch normalization: Accelerating deep network training by reducing internal covariate shift. <em>ICML</em>, 2015. <a href="https://arxiv.org/abs/1502.03167">arXiv:1502.03167</a></li>
+  <li>N. Srivastava, G. Hinton, A. Krizhevsky, I. Sutskever, R. Salakhutdinov. Dropout: A simple way to prevent neural networks from overfitting. <em>JMLR</em>, 15(1):1929–1958, 2014.</li>
+  <li>I. Loshchilov, F. Hutter. Decoupled weight decay regularization. <em>ICLR</em>, 2019. <a href="https://arxiv.org/abs/1711.05101">arXiv:1711.05101</a></li>
+  <li>L. Liu, H. Jiang, P. He, et al. On the variance of the adaptive learning rate and beyond. <em>ICLR</em>, 2020. <a href="https://arxiv.org/abs/1908.03265">arXiv:1908.03265</a></li>
+</ol>
+`;
