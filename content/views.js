@@ -3407,3 +3407,468 @@ ${kv("源码", "<code>github.com/jeffliulab/rl_brick_game</code>")}
   <li>T. Schaul, J. Quan, I. Antonoglou, D. Silver. Prioritized experience replay. <em>ICLR</em>, 2016. <a href="https://arxiv.org/abs/1511.05952">arXiv:1511.05952</a></li>
 </ol>
 `;
+
+/* ---------- SVG：Sepsis 双层智能体架构 ---------- */
+function sepsisAgentSVG() {
+  var mid = "asa"; var s = "";
+  s += '<rect class="nd io" x="280" y="30" rx="6" width="260" height="40"/>';
+  s += '<text class="sb" x="410" y="55" text-anchor="middle">用户界面层（Gradio 对话）</text>';
+  s += '<path class="ar" d="M410 70 V96" marker-end="url(#' + mid + ')"/>';
+  s += '<rect class="nd" x="250" y="96" rx="6" width="320" height="52"/>';
+  s += '<text class="lb" x="410" y="118" text-anchor="middle">智能体核心层（大语言模型）</text>';
+  s += '<text class="sb" x="410" y="138" text-anchor="middle">理解自然语言指令 → 决定调用哪个工具</text>';
+  s += '<path class="ar" d="M410 148 V174" marker-end="url(#' + mid + ')"/>';
+  s += '<text class="sb" x="440" y="166" text-anchor="start">按需调度</text>';
+  var tools = ["加载", "插补", "特征", "训练", "评估", "解释", "预测"];
+  var tw = 96, gap = 8, x0 = 40;
+  tools.forEach(function (t, i) {
+    var x = x0 + i * (tw + gap);
+    s += '<rect class="nd io" x="' + x + '" y="180" rx="5" width="' + tw + '" height="40"/>';
+    s += '<text class="sb" x="' + (x + tw / 2) + '" y="204" text-anchor="middle">' + t + "</text>";
+    if (i) s += '<text class="sb" x="' + (x - gap / 2) + '" y="204" text-anchor="middle">→</text>';
+  });
+  s += '<text class="sb" x="410" y="240" text-anchor="middle">工具层：七步电子病历分析流水线（第 4 步用随机森林训练死亡率预测器）</text>';
+  return '<svg viewBox="0 0 820 252" role="img" aria-label="Sepsis 双层智能体架构">' +
+    '<defs><marker id="' + mid + '" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0 0L10 5L0 10z"/></marker></defs>' + s + "</svg>";
+}
+
+/* ===================== Sepsis 脓毒症智能体 ===================== */
+var SP = "agent/sepsis-agent/";
+window.DL_CONTENT["agent/sepsis-agent"] = `
+<h1 class="page-h1">Sepsis 脓毒症智能体</h1>
+<p class="dek abstract"><strong>摘要：</strong>本实验搭建一个双层智能体：上层是一个大语言模型，负责理解用户的自然语言指令并决定调用哪个工具；下层是一条七步的电子病历分析流水线（加载→插补→特征→训练→评估→解释→预测），第四步用随机森林训练一个 ICU 病人 90 天死亡率预测器。这是一个「以 LLM 为大脑编排经典机器学习工具」的架构，本身没有神经网络训练曲线。模型在分类上报告了 AUC 0.9845、总体准确率 96%，并用 SHAP 给出可解释性——最重要的三个特征是最近一次血尿素氮、平均 SOFA 评分与年龄。<strong>但报告的分类结果里，存活类的召回率高达 1.00、死亡类只有 0.83，这一极端不平衡加上近乎完美的 AUC，是数据泄漏或评估设置问题的典型信号，本页对这一数字持保留态度</strong>，详见第 5.3 节。</p>
+<div class="meta" data-exp-tags></div>
+
+<table>
+  <caption>表 1 · 实验概要</caption>
+  <tbody>
+    <tr><td class="k">状态</td><td>已完成（2025-05-02，Brandeis CS149 项目，未重跑）</td></tr>
+    <tr><td class="k">数据集</td><td>ICU 电子病历（脓毒症相关，90 天死亡率标签）</td></tr>
+    <tr><td class="k">技术路线</td><td>智能体（LLM 编排 + 经典机器学习工具）</td></tr>
+    <tr><td class="k">任务类型</td><td>二分类（90 天死亡 / 存活）+ 自然语言交互</td></tr>
+    <tr><td class="k">数据配置</td><td>分层划分 80% / 20%（训练 / 验证），另有独立测试集</td></tr>
+    <tr><td class="k">模型</td><td>上层 LLM（编排）+ 下层随机森林（预测）</td></tr>
+    <tr><td class="k">参数量</td><td>不适用（预测器是随机森林，非神经网络）</td></tr>
+    <tr><td class="k">训练轮数</td><td>不适用（随机森林 + 5 折交叉验证网格搜索）</td></tr>
+    <tr><td class="k">训练耗时</td><td>未记录</td></tr>
+    <tr><td class="k">优化器</td><td>网格搜索（n_estimators ∈ {100, 200}，max_depth ∈ {None, 10, 20}，按 F1 选优）</td></tr>
+    <tr><td class="k">最终指标</td><td>AUC 0.9845，总体准确率 96%（此数字存疑，见第 5.3 节）</td></tr>
+  </tbody>
+</table>
+
+<figure>${sepsisAgentSVG()}
+<figcaption>图 1 · 双层智能体架构。上层大语言模型把用户的自然语言请求翻译成对下层工具的调用；下层是一条固定的七步电子病历分析流水线。语言模型是「大脑」，机器学习流水线是「手脚」。</figcaption></figure>
+
+<h2 class="section-title"><span class="hnum">1</span> 背景与问题定义</h2>
+
+<p class="lead">医生不会写代码，但会用自然语言描述需求。能不能让一个语言模型听懂「帮我预测这批病人的死亡风险并解释原因」，然后自己去调用正确的分析工具？</p>
+
+<figure>${dataShapeSVG({ id: "sepsis", sample: "一名 ICU 病人的时序生命体征", tensor: "逐病人的多变量时序 → 聚合特征", tensorDesc: "按病人 × 特征", label: "y ∈ {存活, 死亡}", labelDesc: "90 天死亡率", note: "每个病人的多次测量按 last / mean / max / min 聚合成一个固定长度的特征向量，供随机森林使用。" })}
+<figcaption>图 2 · 数据示意。原始是逐病人的时序生命体征，经聚合变成固定长度的特征向量；标签是 90 天内是否死亡。</figcaption></figure>
+
+<p>如图 2 所示，三个要素：</p>
+
+<ul>
+  <li><strong>数据</strong>：ICU 电子病历，每个病人有多次生命体征测量（血压、SOFA 评分、血尿素氮等）。原始零值当作缺失、用中位数插补，再按 last / mean / max / min 聚合成固定长度的特征向量。</li>
+  <li><strong>模型</strong>：一个双层结构。上层的因果直觉链是「LLM 读懂用户意图 → 匹配到七步流水线中的某一步 → 调用对应的 Python 工具 → 把结果用自然语言反馈」；下层的随机森林则是「多棵决策树各自投票 → 集成出死亡概率」。<strong>核心的预测能力在随机森林，不在语言模型——这正是本实验被归入「以模型本身为改进关键」的原因。</strong></li>
+  <li><strong>目标</strong>：既要预测准（AUC / F1），又要能被非技术用户用自然语言驱动，还要能解释预测依据（SHAP）。</li>
+</ul>
+
+<table>
+  <caption>表 2 · 问题的形式化定义</caption>
+  <tbody>
+    <tr><td class="k">输入空间 𝒳</td><td>逐病人的聚合特征向量（last / mean / max / min）</td></tr>
+    <tr><td class="k">输出空间 𝒴</td><td>{0 = 存活, 1 = 90 天内死亡}</td></tr>
+    <tr><td class="k">预测模型</td><td>随机森林（多棵决策树的集成）</td></tr>
+    <tr><td class="k">编排模型</td><td>大语言模型（把自然语言映射到工具调用）</td></tr>
+    <tr><td class="k">评价指标</td><td>精确率 / 召回率 / F1 / AUC；可解释性用 SHAP</td></tr>
+  </tbody>
+</table>
+
+<p>见表 2，本实验有两个可评价的层面：预测层面（随机森林准不准）与交互层面（LLM 能否正确调度工具）。</p>
+
+<h2 class="section-title"><span class="hnum">2</span> 理论基础</h2>
+
+<p><strong>接入学习框架。</strong>下层是标准的监督二分类，用随机森林做经验风险最小化的替代——它不最小化一个可微损失，而是通过在特征上贪心地分裂来降低不纯度。上层不涉及学习，是一个用预训练语言模型做的<strong>工具编排</strong>。</p>
+
+<p><strong>随机森林。</strong>它是决策树的集成：每棵树在样本与特征的随机子集上生长，最终预测由所有树投票。相比单棵树，它方差更小、更不易过拟合。它的一个天然优点是能给出特征重要性。</p>
+
+<p><strong>SHAP 可解释性。</strong>SHAP 值基于博弈论的 Shapley 值，为每个特征在每次预测中分配一个「贡献额」，且这些贡献额之和恰好等于预测与基线的差。它比随机森林自带的特征重要性更严格，能同时给出「哪个特征重要」与「它把预测推高还是推低」。</p>
+
+<p><strong>「工具化」智能体。</strong>把语言模型当作一个能调用外部工具的调度器，是当前智能体的主流范式（如 LangChain、OpenManus）。本实验的设计选择是<strong>不</strong>让 LLM 直接写代码执行，而是给它一组预定义的、经过验证的工具——这在医疗场景下是审慎的，因为让 LLM 即兴生成并运行代码有安全风险。</p>
+
+<p><strong>选型依据。</strong>预测器选随机森林而非神经网络，是因为表格化的临床特征上树模型通常与神经网络相当甚至更好，且天然可解释——在医疗场景下可解释性是硬需求。</p>
+
+<h2 class="section-title"><span class="hnum">3</span> 系统框架</h2>
+
+<h3 class="section-sub"><span class="hnum">3.1</span> 七步流水线</h3>
+
+<p>下层工具是一条固定顺序的七步流水线：<strong>加载</strong>（读入电子病历 CSV）→ <strong>插补</strong>（零值转缺失、中位数填充）→ <strong>特征</strong>（按病人时序聚合）→ <strong>训练</strong>（随机森林 + 网格搜索）→ <strong>评估</strong>（分类报告 + ROC/AUC）→ <strong>解释</strong>（SHAP）→ <strong>预测</strong>（在测试集上生成死亡概率）。上层 LLM 根据用户请求决定从哪一步开始、执行到哪一步。</p>
+
+<h3 class="section-sub"><span class="hnum">3.2</span> 数据与特征</h3>
+
+<p>缺失处理：把原始的零值视为缺失（临床数据里零往往是「未测量」而非「测得零」），用中位数插补。特征工程：把每个病人的多次测量按 last（最近一次）、mean、max、min 聚合，得到固定长度的特征向量。数据按<strong>分层划分</strong>切成 80% 训练 / 20% 验证。</p>
+
+<h3 class="section-sub"><span class="hnum">3.3</span> 预测模型与超参</h3>
+
+<div class="plist">
+${pr("模型", "随机森林分类器", "表格临床特征上树模型强且可解释。")}
+${pr("网格搜索", "n_estimators ∈ {100, 200}，max_depth ∈ {None, 10, 20}", "共 6 组，用 5 折交叉验证。")}
+${pr("选优标准", "F1 分数", "死亡类是少数类，F1 比准确率更能反映对少数类的捕捉。")}
+${pr("解释方法", "SHAP", "为每个特征分配可加的贡献额，给出严格的可解释性。")}
+</div>
+
+<h3 class="section-sub"><span class="hnum">3.4</span> 交互层</h3>
+
+<p>Gradio 对话界面接收自然语言，LLM 解析意图并调度七步流水线中的相应工具，结果以自然语言回传。设计上刻意<strong>不</strong>让 LLM 直接写代码执行，而是调用预定义工具（安全考虑）。</p>
+
+<h3 class="section-sub"><span class="hnum">3.5</span> 环境与实现</h3>
+
+<div class="plist">
+${kv("界面", "Gradio")}
+${kv("预测", "scikit-learn 随机森林")}
+${kv("解释", "SHAP")}
+${kv("智能体框架", "自研两层结构，参考 OpenManus")}
+${kv("源码", "<code>github.com/jeffliulab/Brandeis_CS149_Project2_Sepsis</code>")}
+${kv("演示视频", "<code>youtu.be/_B7MiawMT4U</code>")}
+</div>
+
+<h2 class="section-title"><span class="hnum">4</span> 评估结果</h2>
+
+<p class="chart-note">预测器是随机森林、没有逐轮训练过程，因此本节以分类报告与可解释性结果代替训练曲线。</p>
+
+<p>系统的三层结构如图 3 所示。</p>
+
+<figure>${srcImg(SP + "sepsis-p01-01.png", 722, 540, "双层智能体的架构与模块交互图")}
+<figcaption>图 3 · 系统架构（当年报告图 1）：用户界面层、智能体核心层、工具层三层结构。引自当年报告第 1 页，未经修改。</figcaption></figure>
+
+<table>
+  <caption>表 3 · 分类报告（当年报告，验证集）</caption>
+  <thead><tr><th>类别</th><th>精确率</th><th>召回率</th><th>F1</th><th>样本数</th></tr></thead>
+  <tbody>
+    <tr><td>0（存活）</td><td>0.96</td><td><strong>1.00</strong></td><td>0.98</td><td>12,216</td></tr>
+    <tr><td>1（死亡）</td><td>0.98</td><td>0.83</td><td>0.90</td><td>2,908</td></tr>
+    <tr><td>总体准确率</td><td colspan="3">0.96</td><td>15,124</td></tr>
+  </tbody>
+</table>
+
+<p>见表 3，当年报告的 AUC 为 0.9845，总体准确率 96%。这些数字看起来很漂亮，但第 5.3 节会说明为什么应当对它们持保留态度。</p>
+
+<h2 class="section-title"><span class="hnum">5</span> 分析</h2>
+
+<h3 class="section-sub"><span class="hnum">5.1</span> 可解释性：临床上合理的特征</h3>
+
+<figure><div class="frames">
+  ${srcImg(SP + "sepsis-p04-02.png", 1200, 600, "前 20 个特征的 SHAP 重要性")}
+  ${srcImg(SP + "sepsis-p05-03.png", 777, 940, "SHAP 摘要图，展示特征影响方向")}
+</div>
+<figcaption>图 4 · SHAP 特征重要性（左，报告图 3）与摘要图（右，报告图 4）。引自当年报告第 4–5 页，未经修改。</figcaption></figure>
+
+<p>如图 4 所示，最重要的三个特征是<strong>最近一次血尿素氮（BUN last）、平均 SOFA 评分、年龄</strong>。这三个在临床上都高度合理：血尿素氮反映肾功能与循环状态，SOFA 是脓毒症严重程度的标准评分，年龄是几乎所有死亡率模型的强预测因子。<strong>模型学到的特征是有临床意义的，而非某个泄漏的伪特征</strong>——这一点在下一节尤其重要。</p>
+
+<h3 class="section-sub"><span class="hnum">5.2</span> 预测分布</h3>
+
+<figure><div class="frames">
+  ${srcImg(SP + "sepsis-p06-04.png", 640, 480, "死亡预测的分布")}
+  ${srcImg(SP + "sepsis-p06-05.png", 1000, 600, "预测概率的分布")}
+</div>
+<figcaption>图 5 · 测试集上死亡预测的分布（左，报告图 5）与预测概率分布（右，报告图 6）。引自当年报告第 6 页，未经修改。</figcaption></figure>
+
+<p>如图 5 所示，测试集（3,782 名病人，独立于表 3 的 15,124 验证样本）上的预测概率呈明显的双峰分布——大部分病人的死亡概率很低，一小部分很高。这符合 ICU 人群的实际：多数病人会存活，少数高危病人风险显著。</p>
+
+<h3 class="section-sub"><span class="hnum">5.3</span> 定量对照：为什么对 AUC 0.9845 持保留态度</h3>
+
+<p>表 3 中有两个信号联合起来令人警惕：</p>
+
+<ol>
+  <li><strong>存活类召回率 = 1.00。</strong>模型把 12,216 名存活者<strong>无一漏判</strong>——在真实的临床死亡率预测里，完美召回极为罕见。它通常意味着：要么模型对多数类过度偏向（把几乎所有人都判为存活，靠类别不平衡刷高准确率），要么存在信息泄漏。</li>
+  <li><strong>AUC 0.9845 配合 96% 准确率</strong>，在一个类别不平衡（存活:死亡 ≈ 4:1）的临床任务上，是高得可疑的组合。文献中脓毒症死亡率预测的 AUC 通常在 0.75–0.85 区间；接近 0.98 的 AUC 更常见于<strong>特征里混入了与结局直接相关的信息</strong>（如出院状态、某些只在临死前才测的指标）的情况。</li>
+</ol>
+
+<p><strong>本站的判断：这个 0.9845 需要独立复核后才能采信，本页不将其作为可靠结论。</strong>需要澄清的是，第 5.1 节显示 SHAP 给出的重要特征（血尿素氮、SOFA、年龄）都是临床合理的，这在一定程度上<em>缓解</em>了「明显泄漏」的担忧——如果模型完全靠一个泄漏特征作弊，SHAP 通常会把该特征顶到最重要的位置。但这不足以排除更隐蔽的泄漏（例如某个生命体征的 last 值恰好是临终前测的），也不能解释存活类 1.00 的召回率。当年报告没有报告混淆矩阵的绝对数字、没有说明测试集与训练集是否严格按病人（而非按记录）划分——<strong>而「按记录划分」是这类时序医疗数据最常见的泄漏来源</strong>：同一病人的多条记录若被同时分进训练与测试，模型只需记住这个病人即可。</p>
+
+<p>本站已把「Sepsis 的 AUC 0.9845 是否存在标签泄漏」列入 <code>docs/科学性复核.md</code> 的待核实清单——它需要访问当年的划分代码与完整混淆矩阵才能定论，这两样当年均未提交。</p>
+
+<h3 class="section-sub"><span class="hnum">5.4</span> 定性分析：智能体交互</h3>
+
+<figure><div class="frames">
+  ${srcImg(SP + "sepsis-p07-06.png", 1003, 945, "与智能体的对话界面")}
+  ${srcImg(SP + "sepsis-p08-07.png", 689, 490, "对话流程之一")}
+  ${srcImg(SP + "sepsis-p08-08.png", 977, 569, "对话流程之二")}
+  ${srcImg(SP + "sepsis-p09-09.png", 664, 554, "智能体生成的分析摘要")}
+</div>
+<figcaption>图 6 · 智能体的对话界面与真实交互流程。引自当年报告第 7–9 页，未经修改。</figcaption></figure>
+
+<p>如图 6 所示，用户用自然语言请求分析，语言模型正确地调度了七步流水线并把结果组织成可读的摘要。这部分是本实验真正有新意的地方——它演示了「非技术用户用自然语言驱动一条机器学习流水线」是可行的。<strong>但需要区分：交互层的成功（LLM 会调工具）与预测层的可信度（随机森林准不准）是两回事，前者的顺利不能为后者存疑的 AUC 背书。</strong></p>
+
+<h2 class="section-title"><span class="hnum">6</span> 对比与消融</h2>
+
+<p>当年实验未做模型对比（如随机森林 vs 梯度提升 vs 逻辑回归）或消融，只训练了单一的随机森林并做超参网格搜索。因此本节无内容可报。补上一个「按病人严格划分 vs 按记录划分」的对照，将是验证第 5.3 节泄漏疑虑的最直接实验——但这需要当年的代码，已记入资料缺口。</p>
+
+<h2 class="section-title"><span class="hnum">7</span> 局限性</h2>
+
+<ul>
+  <li><strong>AUC 0.9845 存疑（见第 5.3 节）。</strong>存活类 1.00 的召回率、过高的 AUC、以及未说明的划分方式，共同指向可能的标签泄漏或类别不平衡假象。这是本实验最需要核实的问题。</li>
+  <li><strong>无混淆矩阵绝对数、无划分细节。</strong>当年报告只给了精确率/召回率的比率，没有绝对计数，也没说明测试集是否按病人划分。这使得独立复核无法进行。</li>
+  <li><strong>核心不是深度学习。</strong>预测器是随机森林。本实验被收录于本站，是因为它的<em>编排层</em>以大语言模型为核心，且未来改进的关键（更好的临床预测）仍落在模型选择上——但读者应清楚，本页没有任何神经网络的训练。</li>
+  <li><strong>无独立测试集评估的完整报告。</strong>表 3 是验证集（15,124）的结果，测试集（3,782）只报告了预测分布（图 5），没有测试集上的分类指标。</li>
+  <li><strong>单次训练，无种子重复。</strong></li>
+  <li><strong>无法重跑。</strong>ICU 电子病历数据受隐私保护、未随代码提交，本机也不具备，因此无法复核第 5.3 节的疑虑。</li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">8</span> 结论与未来工作</h2>
+
+<ol>
+  <li><strong>双层智能体架构是可行的。</strong>大语言模型能把自然语言请求正确地翻译成对一条七步机器学习流水线的调度，让非技术用户也能驱动临床分析。</li>
+  <li><strong>SHAP 给出的重要特征临床合理</strong>（血尿素氮、SOFA、年龄），说明模型至少学到了有意义的信号。</li>
+  <li><strong>但报告的预测指标需要打一个大问号。</strong>存活类 1.00 的召回率与 0.9845 的 AUC，在一个不平衡的临床任务上高得反常，最可能的解释是标签泄漏或按记录（而非按病人）划分。本站不将这些数字作为可靠结论。</li>
+</ol>
+
+<p>下一步（最优先）：核实数据划分是否按病人进行、给出完整混淆矩阵，以判定 AUC 是否可信；对照按病人严格划分的结果；与文献中脓毒症死亡率模型的 AUC（约 0.75–0.85）对齐后再谈性能。</p>
+
+<h2 class="section-title appendix">附录 · 关于本报告</h2>
+
+<p><strong>理论深度。</strong>第 2 节介绍随机森林、SHAP 与工具化智能体的机制，但不推导 Shapley 值的公理化定义。</p>
+
+<p><strong>数据来源。</strong>当年报告归档在 <code>sources/sepsis-agent/2025_05_02_AI_Agent_On_Sepsis_Task.pdf</code>（10 页，Brandeis CS149 项目 2）。图 3 至图 6 中的 9 张图像由 <code>scripts/extract_figs.py</code> 从该 PDF 抽出，未经修改。表 3 的分类报告数字转写自该 PDF。预测分布（图 5）对应备份仓 <code>Brandeis_CS149_Project2_Sepsis</code> 的 <code>app/workspace/predict_test_predictions.csv</code>（3,782 行）与 <code>shap_values.json</code>。</p>
+
+<p><strong>本站所做的补充。</strong>第 5.3 节对 AUC 0.9845 与存活类 1.00 召回率的质疑、以及对「按记录划分导致泄漏」这一最可能原因的指认，均为本站新增——当年报告把 AUC 0.9845 作为「优异判别力」的正面结论直接采信，未作质疑。第 5.4 节强调「交互层成功 ≠ 预测层可信」也是本站的判断。所有原始数字与图像一字未删。</p>
+
+<p><strong>参考文献。</strong></p>
+<ol class="refs">
+  <li>L. Breiman. Random forests. <em>Machine Learning</em>, 45(1):5–32, 2001.</li>
+  <li>S. M. Lundberg, S.-I. Lee. A unified approach to interpreting model predictions. <em>NeurIPS</em>, 2017. <a href="https://arxiv.org/abs/1705.07874">arXiv:1705.07874</a></li>
+  <li>J.-L. Vincent, R. Moreno, J. Takala, et al. The SOFA (Sepsis-related Organ Failure Assessment) score. <em>Intensive Care Medicine</em>, 22(7):707–710, 1996.</li>
+  <li>M. Saeed, M. Villarroel, A. T. Reisner, et al. Multiparameter Intelligent Monitoring in Intensive Care II (MIMIC-II). <em>Critical Care Medicine</em>, 39(5):952–960, 2011.</li>
+</ol>
+`;
+
+/* ---------- SVG：Model Court 检察官-陪审团-法官三阶段 ---------- */
+function modelCourtSVG() {
+  var mid = "amc"; var s = "";
+  s += '<rect class="nd" x="30" y="90" rx="6" width="150" height="60"/>';
+  s += '<text class="lb" x="105" y="114" text-anchor="middle">检察官</text>';
+  s += '<text class="sb" x="105" y="134" text-anchor="middle">拆分声明 + 查缓存</text>';
+  s += '<path class="ar" d="M180 120 H228" marker-end="url(#' + mid + ')"/>';
+  var juries = ["逻辑 GPT", "逻辑 Gemini", "联网检索", "本地 RAG", "用户反馈"];
+  juries.forEach(function (j, i) {
+    var y = 24 + i * 40;
+    s += '<rect class="nd io" x="232" y="' + y + '" rx="5" width="150" height="32"/>';
+    s += '<text class="sb" x="307" y="' + (y + 20) + '" text-anchor="middle">' + j + "</text>";
+    s += '<path class="ar" d="M382 ' + (y + 16) + " L430 120" + '" marker-end="url(#' + mid + ')"/>';
+  });
+  s += '<text class="sb" x="307" y="16" text-anchor="middle">五名陪审员并行独立判断</text>';
+  s += '<rect class="nd" x="430" y="90" rx="6" width="120" height="60"/>';
+  s += '<text class="lb" x="490" y="114" text-anchor="middle">法官</text>';
+  s += '<text class="sb" x="490" y="134" text-anchor="middle">汇总裁决</text>';
+  s += '<path class="ar" d="M550 120 H600" marker-end="url(#' + mid + ')"/>';
+  s += '<rect class="nd io" x="600" y="90" rx="6" width="190" height="60"/>';
+  s += '<text class="lb" x="695" y="114" text-anchor="middle">CLEAN / SUSPICIOUS</text>';
+  s += '<text class="lb" x="695" y="134" text-anchor="middle">/ REFUTED</text>';
+  s += '<text class="sb" x="410" y="230" text-anchor="middle">灵感来自《十二怒汉》(1957)：多名"陪审员"独立表决，法官按反对票数汇总为三种裁决之一</text>';
+  return '<svg viewBox="0 0 820 244" role="img" aria-label="Model Court 检察官-陪审团-法官流程">' +
+    '<defs><marker id="' + mid + '" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path class="mk" d="M0 0L10 5L0 10z"/></marker></defs>' + s + "</svg>";
+}
+
+/* ===================== Fact-Check · MITM 代理与 Model Court ===================== */
+var FCM = "agent/fact-check-model-court/";
+window.DL_CONTENT["agent/fact-check-model-court"] = `
+<h1 class="page-h1">Fact-Check · MITM 代理与 Model Court</h1>
+<p class="dek abstract"><strong>摘要：</strong>本实验搭建一个在 HTTPS 流量层实时核查网页真伪的系统。它由两部分组成：一个 C 语言写的中间人代理，在浏览器与网站之间拦截并改写网页，注入核查结论；以及一个名为 Model Court 的多模型事实核查引擎，借鉴电影《十二怒汉》的陪审团制度，用检察官—五名陪审员—法官的三阶段流程交叉验证内容。五名陪审员由不同的大语言模型担任，分别负责逻辑一致性、反方质疑、联网检索、本地知识库检索与用户反馈；法官按反对票数汇总为 CLEAN / SUSPICIOUS / REFUTED 三种裁决之一。代理在 20 个主流网站上的拦截测试全部成功，平均延迟 287 毫秒。这是一个纯粹的系统与编排工程，<strong>本身不含任何模型训练</strong>，其智能完全来自被编排的现成大语言模型。</p>
+<div class="meta" data-exp-tags></div>
+
+<table>
+  <caption>表 1 · 实验概要</caption>
+  <tbody>
+    <tr><td class="k">状态</td><td>已完成（2026-07-09），Model Court 已发布为 PyPI 包</td></tr>
+    <tr><td class="k">数据集</td><td>不适用（在线核查网页；测试用 20 个主流网站 + 若干构造案例）</td></tr>
+    <tr><td class="k">技术路线</td><td>智能体（多 LLM 编排）</td></tr>
+    <tr><td class="k">任务类型</td><td>网页内容事实核查（三分类裁决）+ HTTPS 流量改写</td></tr>
+    <tr><td class="k">数据配置</td><td>不适用（无训练数据；实时处理网页）</td></tr>
+    <tr><td class="k">模型</td><td>五名 LLM 陪审员（GPT-4o-mini / Gemini-2.5-flash-lite / Perplexity Sonar 等），均为现成 API</td></tr>
+    <tr><td class="k">参数量</td><td>不适用（不训练任何模型）</td></tr>
+    <tr><td class="k">训练轮数</td><td>不适用</td></tr>
+    <tr><td class="k">训练耗时</td><td>不适用</td></tr>
+    <tr><td class="k">优化器</td><td>不适用</td></tr>
+    <tr><td class="k">最终指标</td><td>代理拦截成功率 20/20；平均延迟 287.48 ms</td></tr>
+  </tbody>
+</table>
+
+<figure>${modelCourtSVG()}
+<figcaption>图 1 · Model Court 的三阶段流程。检察官先把待核查内容拆成若干独立声明并查缓存；五名由不同大语言模型担任的陪审员并行地独立表决；法官按反对票数汇总为三种裁决之一。整个设计借鉴陪审团制度，用「多模型独立判断 + 汇总」来对冲单个模型的偏差。</figcaption></figure>
+
+<h2 class="section-title"><span class="hnum">1</span> 背景与问题定义</h2>
+
+<p class="lead">虚假信息藏在你每天浏览的网页里。能不能在网页到达你眼前之前，就在流量层拦下它、核查它、并把结论直接标注上去？</p>
+
+<figure>${dataShapeSVG({ id: "fc", sample: "一个网页 / 一条声明", tensor: "HTTPS 响应 → 拆分的独立声明", tensorDesc: "网页 → 若干可核查声明", label: "裁决 ∈ 三类", labelDesc: "CLEAN / SUSPICIOUS / REFUTED", note: "系统在浏览器与网站之间充当中间人，拦截 HTTPS 明文、注入核查结果框，再放行给浏览器。" })}
+<figcaption>图 2 · 数据流示意。系统不训练模型，而是在流量层拦截网页、拆分声明、交给多模型核查、把结论注回网页。</figcaption></figure>
+
+<p>如图 2 所示，三个要素：</p>
+
+<ul>
+  <li><strong>数据</strong>：实时的网页内容，没有预先标注的训练集。测试用 20 个主流网站（Wikipedia、Google、GitHub 等）验证代理的拦截能力，用几个人为构造的案例（真实、虚假、有偏）验证核查的判别力。</li>
+  <li><strong>模型</strong>：系统<em>不训练</em>任何模型。它的「智能」来自五个被编排的现成大语言模型。因果直觉链是「代理拦下网页 → 检察官把内容拆成独立声明 → 五名陪审员各用不同手段（逻辑、检索、知识库）独立判断 → 法官按反对票汇总 → 结论注回网页」。<strong>要提升核查准确度，改进的关键落在陪审员用的模型本身——这是它被归入本站的理由。</strong></li>
+  <li><strong>目标</strong>：低延迟地拦截、可靠地核查、清晰地呈现三类裁决。</li>
+</ul>
+
+<table>
+  <caption>表 2 · 问题的形式化定义</caption>
+  <tbody>
+    <tr><td class="k">输入</td><td>一个 HTTPS 网页响应（或从中拆出的一条声明）</td></tr>
+    <tr><td class="k">输出</td><td>裁决 ∈ {CLEAN, SUSPICIOUS, REFUTED}</td></tr>
+    <tr><td class="k">拆分</td><td>检察官把网页拆成若干可独立核查的原子声明</td></tr>
+    <tr><td class="k">表决</td><td>五名陪审员各给「无异议」或「有异议」</td></tr>
+    <tr><td class="k">汇总规则</td><td>全体无异议→CLEAN；少于半数异议→SUSPICIOUS；过半异议→REFUTED（另有单票 + RAG 陪审员无异议→CLEAN 的例外）</td></tr>
+    <tr><td class="k">评价</td><td>代理：拦截成功率、延迟；核查：在构造案例上的裁决正确性</td></tr>
+  </tbody>
+</table>
+
+<p>见表 2，这是一个纯粹的<strong>系统 + 编排</strong>问题，没有可训练的参数、没有损失函数、没有训练曲线。</p>
+
+<h2 class="section-title"><span class="hnum">2</span> 理论基础</h2>
+
+<p><strong>接入框架。</strong>本实验不属于任何学习范式——它不最小化损失，而是设计一个可靠的多阶段决策系统。它的理论根基是<strong>集成决策</strong>：多个独立的、有偏差但偏差方向不同的判断者，通过投票汇总，能得到比任何单个判断者更稳健的结论。这与随机森林用多棵树投票、与陪审团制度用多名陪审员表决，是同一个原理。</p>
+
+<p><strong>为什么用多个不同的模型。</strong>单个大语言模型有其固有的偏见、知识盲区与幻觉倾向。让五个来自不同厂商、擅长不同方面的模型独立判断，再汇总，能对冲掉单模型的系统性错误。关键在于陪审员之间要<strong>多样</strong>：逻辑推理、联网检索、本地知识库检索是三种不同的核查手段，它们的失败模式不同，因而互补。</p>
+
+<p><strong>中间人代理。</strong>HTTPS 加密使得流量层的内容改写在技术上有挑战——代理必须用自签的 CA 证书扮演网站、解密流量、改写、再重新加密。这是一把双刃剑：既能用于内容核查，也涉及严重的隐私问题（见第 7 节）。</p>
+
+<p><strong>选型依据。</strong>把核查放在流量层（而非浏览器插件或独立网站），是为了做到「用户无感、无需改变浏览习惯」；用多模型陪审团（而非单模型），是为了稳健性。</p>
+
+<h2 class="section-title"><span class="hnum">3</span> 系统框架</h2>
+
+<h3 class="section-sub"><span class="hnum">3.1</span> 中间人代理</h3>
+
+<p>C 语言实现的 HTTPS 中间人代理，用 OpenSSL、为每个客户端开线程、用 CA 签发的伪造证书解密流量。它拦截网页、调用本地 Flask 的 <code>/enhance</code> 接口做核查、把结果作为 HTML 框注入页面（并打上 <code>X-Proxy:CS112</code> 头），再放行给浏览器。</p>
+
+<h3 class="section-sub"><span class="hnum">3.2</span> Model Court 的三阶段</h3>
+
+<p><strong>检察官（预处理）</strong>：分析输入，可启用自动声明拆分，把长内容切成独立的原子声明；并查询「判例数据库」（Precedent Database）缓存——若同一声明此前已裁决过，直接复用，省去重复调用。<strong>五名陪审员（并行）</strong>：见表 3。<strong>法官（汇总）</strong>：按反对票数汇总为三类裁决。</p>
+
+<table>
+  <caption>表 3 · 五名陪审员的分工</caption>
+  <thead><tr><th>编号</th><th>名称</th><th>模型</th><th>温度</th><th>职责</th></tr></thead>
+  <tbody>
+    <tr><td>J1</td><td>逻辑 GPT</td><td>GPT-4o-mini</td><td>0.0</td><td>逻辑一致性与常识核查</td></tr>
+    <tr><td>J2</td><td>逻辑 Gemini</td><td>Gemini-2.5-flash-lite</td><td>0.1</td><td>反方质疑（专挑煽动性 / 操纵性框架）</td></tr>
+    <tr><td>J3</td><td>联网检索</td><td>Perplexity Sonar</td><td>0.0</td><td>用权威在线来源做现实核查</td></tr>
+    <tr><td>J4</td><td>本地 RAG</td><td>GPT-4o-mini</td><td>0.1</td><td>检索本地管理员知识库；无关则弃权</td></tr>
+    <tr><td>J5</td><td>用户反馈</td><td>GPT-4o-mini</td><td>0.1</td><td>调用可信用户历史反馈库</td></tr>
+  </tbody>
+</table>
+
+<p>见表 3，五名陪审员刻意选用不同的模型与不同的核查手段——这正是第 2 节所述「多样性带来稳健性」的落地。逻辑推理（J1/J2）、联网检索（J3）、本地知识库（J4）、社区反馈（J5）四类手段的失败模式各不相同。</p>
+
+<h3 class="section-sub"><span class="hnum">3.3</span> 裁决汇总规则</h3>
+
+<p>法官的汇总逻辑：全体「无异议」→ CLEAN；异议少于半数 → SUSPICIOUS；异议达到或超过半数 → REFUTED。有一个例外：恰好一票异议、且 RAG 陪审员（J4）无异议时 → CLEAN（因为 RAG 基于本地权威知识库，其无异议被赋予更高的可信度）。</p>
+
+<h3 class="section-sub"><span class="hnum">3.4</span> 异步流水线</h3>
+
+<p>为保证低延迟，四个阶段以异步流水线组织，五名陪审员并行调用。检察官的判例缓存进一步减少了重复的模型调用。</p>
+
+<h3 class="section-sub"><span class="hnum">3.5</span> 环境与实现</h3>
+
+<div class="plist">
+${kv("代理", "C + OpenSSL，每客户端一线程，CA 签发伪造证书")}
+${kv("核查服务", "本地 Flask /enhance 接口")}
+${kv("模型接入", "OpenRouter（统一多厂商 API）")}
+${kv("Model Court", "已发布为 PyPI 包 <code>model-court</code>，MIT 许可")}
+${kv("源码", "<code>github.com/jeffliulab/fake_news_check</code>")}
+${kv("演示视频", "<code>youtu.be/_5-A-WvDAkE</code>")}
+</div>
+
+<h2 class="section-title"><span class="hnum">4</span> 评估结果</h2>
+
+<p class="chart-note">本系统不训练任何模型，因此没有训练曲线；本节以代理性能与核查案例代替。</p>
+
+<figure><div class="frames">
+  ${srcImg(FCM + "fc-p01-01.png", 1679, 1642, "HTTPS 代理与增强框架示意图之一")}
+  ${srcImg(FCM + "fc-p02-02.png", 2848, 1504, "HTTPS 代理与增强框架示意图之二")}
+</div>
+<figcaption>图 3 · HTTPS 代理与内容增强框架（当年报告图 1、图 2）。引自当年报告第 1–2 页，未经修改。</figcaption></figure>
+
+<p>系统的两级架构如图 3 所示。<strong>代理性能</strong>方面，在 20 个主流网站上的拦截测试见表 4。</p>
+
+<table>
+  <caption>表 4 · 代理延迟摘要（n = 20 个网站）</caption>
+  <tbody>
+    <tr><td class="k">成功拦截</td><td>20 / 20（100%）</td></tr>
+    <tr><td class="k">平均延迟</td><td>287.48 ms</td></tr>
+    <tr><td class="k">最小延迟</td><td>115.41 ms（microsoft）</td></tr>
+    <tr><td class="k">最大延迟</td><td>651.31 ms（netflix）</td></tr>
+    <tr><td class="k">标准差</td><td>165.40 ms</td></tr>
+  </tbody>
+</table>
+
+<p>见表 4，代理在全部 20 个网站上都成功拦截并改写，平均延迟约 287 毫秒。这个延迟对静态阅读是可接受的，但对交互密集的页面会有感知（最大 651 ms）。</p>
+
+<h2 class="section-title"><span class="hnum">5</span> 分析</h2>
+
+<h3 class="section-sub"><span class="hnum">5.1</span> 核查的定性表现</h3>
+
+<p>当年报告用三类构造案例检验核查的判别力：</p>
+
+<table>
+  <caption>表 5 · 三类构造案例的裁决</caption>
+  <thead><tr><th>输入类型</th><th>示例</th><th>裁决</th></tr></thead>
+  <tbody>
+    <tr><td>真实信息</td><td>Wikipedia / Tufts 页面</td><td><strong>CLEAN</strong></td></tr>
+    <tr><td>虚假信息</td><td>「美国已派飞船去火星建殖民地」</td><td><strong>REFUTED</strong></td></tr>
+    <tr><td>有偏信息</td><td>带政治偏向的页面</td><td><strong>SUSPICIOUS</strong></td></tr>
+  </tbody>
+</table>
+
+<p>见表 5，系统在三类典型案例上都给出了符合直觉的裁决：真实内容放行、明显虚假的内容驳回、有偏内容标为可疑。这演示了三分类裁决体系的可用性。<strong>但必须强调，这只是三个精心构造的案例，不是一次系统性的准确率评估</strong>——没有标注数据集、没有查全率查准率、没有与人类核查员的一致性。</p>
+
+<h3 class="section-sub"><span class="hnum">5.2</span> 陪审团设计的价值</h3>
+
+<p>多陪审员设计的价值在于对冲单模型偏差，但本实验<strong>没有做消融来量化它</strong>——即没有对比「单个 GPT-4o-mini」与「五陪审员汇总」的裁决差异。因此「陪审团优于单模型」这一核心假设在本实验里只是<em>设计信念</em>，未被数据验证。这是第 6 节要指出的最大缺口。</p>
+
+<p>可以从原理上说明的是：三种不同的核查手段（逻辑、联网、本地库）失败模式互补——逻辑推理会被巧妙的诡辩骗过，但联网检索能查出事实错误；联网检索可能被虚假的高排名网页误导，但本地权威知识库不受影响。汇总它们，理论上比任何单一手段稳健。判例缓存与「RAG 无异议则单票不驳回」的例外规则，也都是为降低误报设计的工程细节。</p>
+
+<h3 class="section-sub"><span class="hnum">5.3</span> 定量对照</h3>
+
+<p>本系统唯一有量化数据的部分是<strong>代理延迟</strong>（表 4），它衡量的是工程性能而非核查准确度。核查准确度只有三个案例的定性结果（表 5），没有可对照的基准。因此本实验<strong>无法回答「这个系统核查得有多准」</strong>——它证明了系统能跑通、延迟可接受、在典型案例上判断合理，但没有证明它在大规模真实内容上的可靠性。</p>
+
+<h2 class="section-title"><span class="hnum">6</span> 对比与消融</h2>
+
+<p>本实验<strong>未做任何核查准确度的消融或对比</strong>：没有「单模型 vs 五陪审员」、没有「有无联网检索」、没有「有无判例缓存」的对照。这些消融本可以验证系统的每个组件各自贡献了多少，但当年只做了端到端的定性演示。补做这些消融需要一个带标注的事实核查数据集（如 FEVER、LIAR），已记入资料缺口。</p>
+
+<h2 class="section-title"><span class="hnum">7</span> 局限性</h2>
+
+<ul>
+  <li><strong>没有量化的核查准确度。</strong>这是最大的局限。核查效果只有三个构造案例的定性结果（表 5），没有在标注数据集上的查全率/查准率、没有与人类的一致性。「系统能给出合理裁决」与「系统核查得准」是两回事，本实验只证明了前者。</li>
+  <li><strong>陪审团的价值未被验证。</strong>没有「单模型 vs 多陪审员」的消融，因此多模型设计到底带来多少提升是未知的（第 5.2 节）。</li>
+  <li><strong>依赖外部 API 的即时状态。</strong>五名陪审员都是现成的商用 API，其行为会随厂商更新而变，结论不可完全复现。</li>
+  <li><strong>严重的隐私与安全问题。</strong>HTTPS 中间人代理能解密用户的全部加密流量——这在技术上使核查成为可能，但也意味着代理能看到用户的一切。这是一个根本性的伦理与安全隐患，报告本身也承认了这一点。VPN 或隧道流量则无法被拦截。</li>
+  <li><strong>延迟对交互页面不友好。</strong>平均 287 ms、最大 651 ms 的延迟对静态阅读可接受，对交互密集的应用会造成明显卡顿。</li>
+  <li><strong>核心不是深度学习。</strong>系统不训练任何模型，其智能全部来自被编排的现成 LLM。收录于本站，是因为编排的对象与改进的关键都是大语言模型。</li>
+</ul>
+
+<h2 class="section-title"><span class="hnum">8</span> 结论与未来工作</h2>
+
+<ol>
+  <li><strong>「流量层 + 多模型陪审团」的架构是可行的。</strong>C 代理在 20 个网站上 100% 成功拦截、平均延迟 287 ms；Model Court 在三类构造案例上给出了合理的三分类裁决。</li>
+  <li><strong>多样化的陪审团是一个有原理支撑的设计</strong>（逻辑 / 检索 / 知识库的失败模式互补），且已被封装为可复用的 <code>model-court</code> 包。</li>
+  <li><strong>但系统的核查准确度从未被量化。</strong>没有标注数据、没有消融、没有与人类的对照——本实验证明了工程可行性，未证明核查可靠性。这是它与真正的事实核查基准之间的距离。</li>
+</ol>
+
+<p>下一步（最优先）：在标注的事实核查数据集（FEVER / LIAR）上测量准确率、查全率、查准率；做「单模型 vs 五陪审员」的消融以验证陪审团的价值；正视并限制 HTTPS 中间人代理的隐私影响（如只在用户显式授权的页面上启用）。</p>
+
+<h2 class="section-title appendix">附录 · 关于本报告</h2>
+
+<p><strong>理论深度。</strong>第 2 节说明集成决策与中间人代理的原理，但不展开 HTTPS 握手与证书链的技术细节。</p>
+
+<p><strong>数据来源。</strong>当年报告归档在 <code>sources/fact-check-model-court/Fact_Check_Technical_Report.pdf</code>（4 页）。图 3 的两张架构图由 <code>scripts/extract_figs.py</code> 从该 PDF 抽出（483 与 820 ppi），未经修改。表 3 至表 5 的数字与案例转写自该 PDF。核查引擎已发布为 PyPI 包 <code>model-court</code>；代理源码见 <code>github.com/jeffliulab/fake_news_check</code>。</p>
+
+<p><strong>本站所做的补充。</strong>第 5.1 节强调「三个案例不等于系统性评估」、第 5.2 与第 6 节指出「陪审团价值未经消融验证」、第 5.3 节明确「本实验无法回答核查有多准」，以及第 7 节把隐私问题提为根本性局限，均为本站的组织与判断——当年报告更侧重展示系统能跑通。所有原始数字与图像一字未删。</p>
+
+<p><strong>参考文献。</strong></p>
+<ol class="refs">
+  <li>R. Rose (screenwriter), S. Lumet (director). <em>12 Angry Men</em>. Orion-Nova Productions, 1957.</li>
+  <li>J. Thorne, A. Vlachos, C. Christodoulopoulos, A. Mittal. FEVER: a large-scale dataset for fact extraction and verification. <em>NAACL</em>, 2018. <a href="https://arxiv.org/abs/1803.05355">arXiv:1803.05355</a></li>
+  <li>L. Dietz, et al. Retrieval-augmented generation for knowledge-intensive NLP tasks. <em>NeurIPS</em>, 2020. <a href="https://arxiv.org/abs/2005.11401">arXiv:2005.11401</a></li>
+</ol>
+`;

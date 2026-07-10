@@ -235,7 +235,7 @@ window.DL_TREE = {
               id: "sepsis-agent", title: "Sepsis 脓毒症智能体",
               dataset: "ICU 电子病历", route: "Agent",
               algo: "LLM 编排 + 随机森林 + SHAP", framework: "Gradio · scikit-learn",
-              status: "planned", date: "2025-05-02",
+              status: "done", date: "2025-05-02",
               blurb: "语言模型按自然语言指令调度「加载→插补→特征→训练→评估→解释→预测」七步流水线，预测 ICU 病人 90 天死亡率。"
             }
           ]
@@ -248,7 +248,7 @@ window.DL_TREE = {
               id: "fact-check-model-court", title: "Fact-Check · MITM 代理与 Model Court",
               dataset: "网页", route: "Agent",
               algo: "多 LLM 陪审团（Model Court）", framework: "C · Flask · OpenRouter",
-              status: "planned", date: "2026-07-09",
+              status: "done", date: "2026-07-09",
               blurb: "C 语言写的 HTTPS 中间人代理实时改写网页，注入由检察官—陪审团—法官三阶段多模型集成给出的事实核查结论。"
             }
           ]
