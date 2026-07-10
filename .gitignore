@@ -2,9 +2,12 @@
 CLAUDE.md
 .claude/
 
-# 重跑产生的数据集与中间物（可由脚本重新下载/生成）
+# 重跑产生的数据集、虚拟环境与中间物（可由脚本重新下载/生成）
+reruns/.venv/
 reruns/**/datasets/
 reruns/**/*.log
+reruns/**/model.pt
+reruns/**/*.parquet
 __pycache__/
 *.pyc
 
