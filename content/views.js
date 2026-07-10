@@ -50,7 +50,9 @@ function kv(k, v) {
 /* ---------- 原报告插图：宽高必须是实测值（scripts/extract_figs.py --manifest 量得） ----------
  * 不写尺寸，图片加载完会顶移下方内容，长报告的 TOC 跳转会落空。 */
 function srcImg(path, w, h, alt) {
-  return '<img src="assets/media/' + path + '" width="' + w + '" height="' + h + '" alt="' + alt + '">';
+  /* 原报告扫描图按实测宽高声明（供 check_assets 校验），但显示时必须能缩到版心内：
+     标注宽高有的达 4000px，若不限最大宽会横向溢出、跑出正文被裁切。 */
+  return '<img src="assets/media/' + path + '" width="' + w + '" height="' + h + '" alt="' + alt + '" style="max-width:100%;height:auto">';
 }
 
 /* ---------- SVG：数据示意（样本 → 张量 → 标签）----------

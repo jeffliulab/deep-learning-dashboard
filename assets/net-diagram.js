@@ -33,7 +33,22 @@
 
   /* 上标数字：400 → ⁴⁰⁰，用于维度记号 ℝⁿ */
   var SUP = { "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹" };
+  var SUP_CHARS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
   function sup(n) { return String(n).split("").map(function (c) { return SUP[c] || c; }).join(""); }
+
+  /* 估算一行文字在给定字号下的像素宽（比例取自 SVG 作图规范 §四，偏保守取整，
+   * 宁可略宽也不让块太窄——块宽由此驱动，从根上杜绝多层网络文字互相压叠）。 */
+  function textW(str, fs) {
+    var w = 0;
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charAt(i);
+      if (c === " ") w += 0.33;
+      else if (SUP_CHARS.indexOf(c) >= 0) w += 0.45;   // 上标数字 ⁿ
+      else if (c.charCodeAt(0) < 128) w += 0.58;        // ASCII 字母 / 数字 / 标点
+      else w += 1.0;                                     // 汉字及 × · ℝ ∈ 等，保守按全宽算
+    }
+    return w * fs;
+  }
   function dimR(n) { return "ℝ" + sup(n); }
   function fmt(n) { return n.toLocaleString("en-US"); }
   /* 数字 → ℝⁿ；字符串 → 原样（用于 C×H×W 形状） */
@@ -118,14 +133,20 @@
     }
   };
 
-  /* ---------- 排版常量（viewBox 坐标系） ---------- */
-  var W = 1180;          // 画布宽：主干区 + 固定输出头区，右侧不会再挤爆
+  /* ---------- 排版常量（viewBox 坐标系） ----------
+   * 画布宽 W、主干右界 TX1、箭头通道宽 AR 不再写死，而是按层数与每层文字实测宽度
+   * 在 svg() 里现算：块宽取该图最宽一行文字 + 留白，箭头通道取最宽维度标注 + 间距，
+   * 画布随之横向撑开。层多就画得宽（本站图可点开放大查看），从结构上杜绝文字压叠。 */
   var MIDY = 130;        // 主干轴线 y
-  var AR = 44;           // 箭头通道宽（含维度标注）
   var VX = 44, VW = 100; // 输入向量括号的 x 与宽
   var TX0 = VX + VW + 6; // 主干区左界
-  var TX1 = 800;         // 主干区右界 = 输出头区左界（actor/critic 两图共用，保证层块对齐）
   var BH = 88;           // 层块高（三行：层 / 激活 / 参数量）
+  var PADX = 20;         // 层块内水平留白（两侧合计），文字不贴块边
+  var MINBW = 96;        // 层块最小宽——层少时也不至于过瘦
+  var ARMIN = 52;        // 箭头通道最小宽
+  var DIMGAP = 18;       // 维度标注与两侧块之间的安全间距
+  /* 各输出头在 TX1 右侧占用的横向跨度（含角注留白），用于现算画布总宽 W */
+  var HEAD_EXTENT = { gaussian: 400, value: 168, softmax: 312, regression: 184, plain: 168 };
 
   function node(x, y, w, hgt, main, sub, cls) {
     var cx = x + w / 2;
@@ -152,10 +173,23 @@
     });
     s += '<text class="lb" x="' + (VX + VW / 2) + '" y="' + (vBot + 30) + '" text-anchor="middle">' + cfg.input.label + "</text>";
 
-    /* ---------- 主干层块：等距自动排版 + 箭头上的维度流 ---------- */
+    /* ---------- 主干层块：按每层文字实测宽度定块宽、定箭头通道，再撑开画布 ----------
+     * 块宽 bw = 该图最宽一行（层名 16px / 激活 14px / 参数 14px）+ 留白，全图取同一值以对齐；
+     * 箭头通道 AR = 该图最宽维度标注 + 间距，保证箭头上的 C×H×W 标注不压到相邻块。 */
     var layers = cfg.layers || [];
     var nb = layers.length;
-    var bw = (TX1 - TX0 - AR * (nb + 1)) / nb;
+    var bw = MINBW, AR = ARMIN;
+    layers.forEach(function (l, i) {
+      var T = LAYER_TYPES[l.type];
+      if (!T) throw new Error("net-diagram: 未注册的层类型 " + l.type);
+      bw = Math.max(bw, textW(T.l1(l), 16), textW(T.l2(l), 14), textW("参数 " + fmt(T.params(l)), 14));
+      AR = Math.max(AR, textW(dimLabel(T.inDim(l)), 14) + DIMGAP);
+      if (i === nb - 1) AR = Math.max(AR, textW(dimLabel(T.outDim(l)), 14) + DIMGAP);
+    });
+    bw = Math.ceil(bw + PADX);
+    AR = Math.ceil(AR);
+    var TX1 = TX0 + AR * (nb + 1) + bw * nb;   // 主干区右界 = 输出头区左界（随层数现算）
+    var W = TX1 + (HEAD_EXTENT[headCfg.type] || HEAD_EXTENT.plain);  // 画布总宽 = 主干 + 输出头跨度
     var totalParams = 0;
     var lastOut = null;   // 主干末层的输出维，供输出头计算投影层参数（数字才计入，形状字符串跳过）
 
