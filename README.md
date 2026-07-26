@@ -1,5 +1,9 @@
 # Deep Learning Dashboard
 
+> ⚠️ **已下线 / ARCHIVED（2026-07-25）** — 本站的实验报告已**整体迁入「轻项目」站**，
+> 作为「深度学习」大类下各实验的页面呈现（曲线用 plotly、内容与数据一致）。
+> 本仓不再更新，作为历史快照归档保留。详见 [`已下线说明.md`](./已下线说明.md)。
+
 **A structured training record for deep-learning experiments — every network, dataset split,
 loss term, hyperparameter and curve, laid out in full.**
 
